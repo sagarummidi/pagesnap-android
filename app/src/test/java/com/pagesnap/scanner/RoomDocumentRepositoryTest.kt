@@ -72,6 +72,7 @@ class RoomDocumentRepositoryTest {
     private fun createRepo(database: ScannerDatabase) = RoomDocumentRepository(
         documentDao = database.documentDao(),
         pageDao = database.pageDao(),
+        ocrBlockDao = database.ocrBlockDao(),
         exportDao = database.exportDao(),
         storage = storage,
         dispatchers = testDispatchers

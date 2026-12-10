@@ -8,6 +8,9 @@ import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.data.repository.RoomDocumentRepository
 import com.pagesnap.scanner.core.storage.FileSystemPageStorage
 import com.pagesnap.scanner.core.storage.PageFileStorage
+import com.pagesnap.scanner.core.ocr.MlKitOcrEngine
+import com.pagesnap.scanner.core.ocr.OcrEngine
+import com.pagesnap.scanner.core.ocr.OcrPipeline
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 
 class AppContainer(context: Context) {
@@ -20,6 +23,7 @@ class AppContainer(context: Context) {
     val documentRepository: DocumentRepository = RoomDocumentRepository(
         documentDao = database.documentDao(),
         pageDao = database.pageDao(),
+        ocrBlockDao = database.ocrBlockDao(),
         exportDao = database.exportDao(),
         storage = storage,
         dispatchers = dispatchers
@@ -27,6 +31,12 @@ class AppContainer(context: Context) {
     val pageProcessingPipeline: PageProcessingPipeline = PageProcessingPipeline(
         repository = documentRepository,
         storage = storage,
+        dispatchers = dispatchers
+    )
+    val ocrEngine: OcrEngine = MlKitOcrEngine(dispatchers = dispatchers)
+    val ocrPipeline: OcrPipeline = OcrPipeline(
+        engine = ocrEngine,
+        repository = documentRepository,
         dispatchers = dispatchers
     )
 }

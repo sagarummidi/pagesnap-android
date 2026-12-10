@@ -21,25 +21,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,12 +65,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ProcessingStage
 import com.pagesnap.scanner.core.data.model.Page
+import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.ocr.OcrPipeline
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,8 +85,10 @@ fun ReviewScreen(
     documentId: String,
     repository: DocumentRepository,
     pipeline: PageProcessingPipeline,
+    ocrPipeline: OcrPipeline,
     dispatchers: DispatcherProvider,
     onBack: () -> Unit,
+    onScanMorePages: (String, ScanMode) -> Unit,
     onOpenPageEditor: (String) -> Unit,
     onOpenExport: (String) -> Unit
 ) {
@@ -80,10 +96,15 @@ fun ReviewScreen(
     val pages by repository.observePages(documentId).collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val snackbarHost = remember { SnackbarHostState() }
-    var isProcessingBatch by remember { mutableStateOf(false) }
 
-    // Sequentially process newly captured pages in the background without blocking UI
+    var isProcessingBatch by remember { mutableStateOf(false) }
+    var isRunningOcr by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var pendingDeletePage by remember { mutableStateOf<Page?>(null) }
+
     LaunchedEffect(documentId, pages.size) {
         val hasPending = pages.any { it.processingStatus == ProcessingStage.CAPTURED }
         if (hasPending && !isProcessingBatch) {
@@ -121,6 +142,28 @@ fun ReviewScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        renameInput = document?.title.orEmpty()
+                        showRenameDialog = true
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Rename document")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            val blocks = repository.getOcrBlocksForDocument(documentId)
+                            if (blocks.isEmpty()) {
+                                snackbarHost.showSnackbar("Run OCR first to copy recognized text.")
+                            } else {
+                                val text = blocks.joinToString("\n\n") { it.text }
+                                clipboard.setText(AnnotatedString(text))
+                                snackbarHost.showSnackbar("Copied text from ${blocks.size} block(s).")
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy all recognized text")
+                    }
                 }
             )
         },
@@ -131,25 +174,63 @@ fun ReviewScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (isProcessingBatch) {
+            if (isProcessingBatch || isRunningOcr) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            // Primary actions: Scan More, Import, Run OCR, Export
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onScanMorePages(documentId, ScanMode.SINGLE_PAGE) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Scan")
+                }
+
+                OutlinedButton(
+                    onClick = { importLauncher.launch("image/*") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import")
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = { importLauncher.launch("image/*") },
+                FilledTonalButton(
+                    onClick = {
+                        if (isRunningOcr || pages.isEmpty()) return@FilledTonalButton
+                        scope.launch {
+                            isRunningOcr = true
+                            try {
+                                val done = ocrPipeline.recognizeDocument(documentId)
+                                snackbarHost.showSnackbar("OCR finished on $done/${pages.size} page(s).")
+                            } catch (e: Exception) {
+                                snackbarHost.showSnackbar("OCR failed — you can retry anytime.")
+                            } finally {
+                                isRunningOcr = false
+                            }
+                        }
+                    },
+                    enabled = pages.isNotEmpty() && !isRunningOcr,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                 ) {
-                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                    Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Add Page")
+                    Text(if (isRunningOcr) "Reading..." else "Run OCR")
                 }
 
                 Button(
@@ -159,7 +240,7 @@ fun ReviewScreen(
                         .weight(1f)
                         .height(48.dp)
                 ) {
-                    Icon(Icons.Default.FileDownload, contentDescription = null)
+                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Export (${pages.size})")
                 }
@@ -173,7 +254,7 @@ fun ReviewScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No pages yet. Tap Add Page to import an image into this document.",
+                        text = "No pages yet. Tap Scan or Import to add pages.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -186,30 +267,87 @@ fun ReviewScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(pages, key = { it.id }) { page ->
+                    itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
                         PageThumbnailCard(
                             page = page,
+                            canMoveLeft = idx > 0,
+                            canMoveRight = idx < pages.lastIndex,
                             dispatchers = dispatchers,
                             onClick = { onOpenPageEditor(page.id) },
-                            onDelete = {
-                                scope.launch {
-                                    repository.deletePage(documentId, page.id)
-                                    snackbarHost.showSnackbar("Removed page ${page.pageIndex + 1}.")
-                                }
-                            }
+                            onMoveLeft = {
+                                val ids = pages.map { it.id }.toMutableList()
+                                val tmp = ids[idx - 1]; ids[idx - 1] = ids[idx]; ids[idx] = tmp
+                                scope.launch { repository.reorderPages(documentId, ids) }
+                            },
+                            onMoveRight = {
+                                val ids = pages.map { it.id }.toMutableList()
+                                val tmp = ids[idx + 1]; ids[idx + 1] = ids[idx]; ids[idx] = tmp
+                                scope.launch { repository.reorderPages(documentId, ids) }
+                            },
+                            onDelete = { pendingDeletePage = page }
                         )
                     }
                 }
             }
         }
     }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename Document") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("Title") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (renameInput.isNotBlank()) {
+                        scope.launch { repository.renameDocument(documentId, renameInput) }
+                    }
+                    showRenameDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeletePage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePage = null },
+            title = { Text("Delete Page ${target.pageIndex + 1}?") },
+            text = { Text("This removes the page from the document. Remaining pages will renumber automatically.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        repository.deletePage(documentId, target.id)
+                        snackbarHost.showSnackbar("Removed page ${target.pageIndex + 1}.")
+                    }
+                    pendingDeletePage = null
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePage = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
 private fun PageThumbnailCard(
     page: Page,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
     dispatchers: DispatcherProvider,
     onClick: () -> Unit,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
     onDelete: () -> Unit
 ) {
     val thumbBitmap by produceState<ImageBitmap?>(
@@ -261,16 +399,25 @@ private fun PageThumbnailCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Page ${page.pageIndex + 1}",
-                    style = MaterialTheme.typography.labelLarge
+                    text = "P${page.pageIndex + 1}",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(start = 6.dp)
                 )
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete page ${page.pageIndex + 1}")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onMoveLeft, enabled = canMoveLeft, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Move page earlier", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onMoveRight, enabled = canMoveRight, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "Move page later", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete page ${page.pageIndex + 1}", modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }

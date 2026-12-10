@@ -61,6 +61,7 @@ class PageProcessingPipelineTest {
         repo = RoomDocumentRepository(
             documentDao = db.documentDao(),
             pageDao = db.pageDao(),
+            ocrBlockDao = db.ocrBlockDao(),
             exportDao = db.exportDao(),
             storage = storage,
             dispatchers = testDispatchers

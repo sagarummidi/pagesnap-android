@@ -56,6 +56,9 @@ interface PageDao {
     suspend fun upsert(page: PageEntity)
 
     @Update
+    suspend fun update(page: PageEntity)
+
+    @Update
     suspend fun updateAll(pages: List<PageEntity>)
 
     @Query("DELETE FROM pages WHERE id = :pageId")
@@ -66,6 +69,24 @@ interface PageDao {
 interface OcrBlockDao {
     @Query("SELECT * FROM ocr_blocks WHERE pageId = :pageId ORDER BY readingOrder ASC")
     suspend fun getByPageId(pageId: String): List<OcrBlockEntity>
+
+    @Query("SELECT * FROM ocr_blocks WHERE pageId = :pageId ORDER BY readingOrder ASC")
+    fun observeByPageId(pageId: String): Flow<List<OcrBlockEntity>>
+
+    @Query("""
+        SELECT o.* FROM ocr_blocks o
+        INNER JOIN pages p ON p.id = o.pageId
+        WHERE p.documentId = :documentId
+        ORDER BY p.pageIndex ASC, o.readingOrder ASC
+    """)
+    suspend fun getByDocumentId(documentId: String): List<OcrBlockEntity>
+
+    @Query("""
+        SELECT DISTINCT p.documentId FROM ocr_blocks o
+        INNER JOIN pages p ON p.id = o.pageId
+        WHERE o.text LIKE '%' || :query || '%' COLLATE NOCASE
+    """)
+    suspend fun searchDocumentIdsByOcrText(query: String): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(blocks: List<OcrBlockEntity>)

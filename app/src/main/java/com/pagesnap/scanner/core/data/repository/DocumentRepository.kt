@@ -6,6 +6,7 @@ import com.pagesnap.scanner.core.common.ProcessingStageMachine
 import com.pagesnap.scanner.core.common.SafeLogger
 import com.pagesnap.scanner.core.data.db.DocumentDao
 import com.pagesnap.scanner.core.data.db.ExportDao
+import com.pagesnap.scanner.core.data.db.OcrBlockDao
 import com.pagesnap.scanner.core.data.db.PageDao
 import com.pagesnap.scanner.core.data.db.toDomain
 import com.pagesnap.scanner.core.data.db.toEntity
@@ -13,6 +14,7 @@ import com.pagesnap.scanner.core.data.model.Document
 import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.model.ExportRecord
 import com.pagesnap.scanner.core.data.model.ExportStatus
+import com.pagesnap.scanner.core.data.model.OcrBlock
 import com.pagesnap.scanner.core.data.model.Page
 import com.pagesnap.scanner.core.data.model.QualityFlag
 import com.pagesnap.scanner.core.data.model.ReadingDirection
@@ -31,6 +33,11 @@ interface DocumentRepository {
     suspend fun getPages(documentId: String): List<Page>
     suspend fun getPage(pageId: String): Page?
     suspend fun updatePage(page: Page)
+    suspend fun reorderPages(documentId: String, orderedPageIds: List<String>)
+    fun observeOcrBlocks(pageId: String): Flow<List<OcrBlock>>
+    suspend fun getOcrBlocksForDocument(documentId: String): List<OcrBlock>
+    suspend fun replaceOcrBlocks(pageId: String, blocks: List<OcrBlock>)
+    suspend fun searchDocumentIdsByOcrText(query: String): List<String>
     fun observeExports(documentId: String): Flow<List<ExportRecord>>
 
     suspend fun createDraftDocument(
@@ -65,6 +72,7 @@ interface DocumentRepository {
 class RoomDocumentRepository(
     private val documentDao: DocumentDao,
     private val pageDao: PageDao,
+    private val ocrBlockDao: OcrBlockDao,
     private val exportDao: ExportDao,
     private val storage: PageFileStorage,
     private val dispatchers: DispatcherProvider,
@@ -92,7 +100,37 @@ class RoomDocumentRepository(
     }
 
     override suspend fun updatePage(page: Page) = withContext(dispatchers.io) {
-        pageDao.upsert(page.toEntity())
+        pageDao.update(page.toEntity())
+    }
+
+    override suspend fun reorderPages(documentId: String, orderedPageIds: List<String>) = withContext(dispatchers.io) {
+        val existing = pageDao.getPages(documentId).associateBy { it.id }
+        val reindexed = orderedPageIds.mapIndexedNotNull { idx, id ->
+            existing[id]?.copy(pageIndex = idx)
+        }
+        if (reindexed.isNotEmpty()) {
+            pageDao.updateAll(reindexed)
+            documentDao.updatePageCount(documentId, reindexed.size, clockMs())
+        }
+    }
+
+    override fun observeOcrBlocks(pageId: String): Flow<List<OcrBlock>> =
+        ocrBlockDao.observeByPageId(pageId).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getOcrBlocksForDocument(documentId: String): List<OcrBlock> = withContext(dispatchers.io) {
+        ocrBlockDao.getByDocumentId(documentId).map { it.toDomain() }
+    }
+
+    override suspend fun replaceOcrBlocks(pageId: String, blocks: List<OcrBlock>) = withContext(dispatchers.io) {
+        ocrBlockDao.deleteForPage(pageId)
+        if (blocks.isNotEmpty()) {
+            ocrBlockDao.upsertAll(blocks.map { it.toEntity() })
+        }
+    }
+
+    override suspend fun searchDocumentIdsByOcrText(query: String): List<String> = withContext(dispatchers.io) {
+        val q = query.trim()
+        if (q.isEmpty()) emptyList() else ocrBlockDao.searchDocumentIdsByOcrText(q)
     }
 
     override fun observeExports(documentId: String): Flow<List<ExportRecord>> =

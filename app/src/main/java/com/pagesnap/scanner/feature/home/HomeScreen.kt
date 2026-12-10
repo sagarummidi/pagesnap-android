@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,9 +107,21 @@ fun HomeScreen(
         }
     }
 
-    val filteredDocs = remember(documents, searchQuery) {
+    var ocrMatchedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        ocrMatchedIds = if (q.length >= 2) {
+            repository.searchDocumentIdsByOcrText(q).toSet()
+        } else {
+            emptySet()
+        }
+    }
+
+    val filteredDocs = remember(documents, searchQuery, ocrMatchedIds) {
         if (searchQuery.isBlank()) documents
-        else documents.filter { it.title.contains(searchQuery.trim(), ignoreCase = true) }
+        else documents.filter {
+            it.title.contains(searchQuery.trim(), ignoreCase = true) || it.id in ocrMatchedIds
+        }
     }
 
     Scaffold(
@@ -185,7 +198,7 @@ fun HomeScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search documents") },
+                placeholder = { Text("Search titles or OCR text") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()

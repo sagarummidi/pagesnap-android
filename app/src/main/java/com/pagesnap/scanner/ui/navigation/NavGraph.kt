@@ -81,8 +81,10 @@ fun PageSnapNavHost(container: AppContainer) {
                 documentId = docId,
                 repository = container.documentRepository,
                 pipeline = container.pageProcessingPipeline,
+                ocrPipeline = container.ocrPipeline,
                 dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() },
+                onScanMorePages = { id, mode -> navController.navigate(Routes.scan(id, mode)) },
                 onOpenPageEditor = { pageId -> navController.navigate(Routes.editor(pageId)) },
                 onOpenExport = { id -> navController.navigate(Routes.export(id)) }
             )
@@ -97,6 +99,7 @@ fun PageSnapNavHost(container: AppContainer) {
                 pageId = pageId,
                 repository = container.documentRepository,
                 pipeline = container.pageProcessingPipeline,
+                ocrPipeline = container.ocrPipeline,
                 dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() }
             )
