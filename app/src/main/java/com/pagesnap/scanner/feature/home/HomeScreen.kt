@@ -1,9 +1,11 @@
 package com.pagesnap.scanner.feature.home
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
@@ -34,13 +37,16 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +74,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -79,11 +88,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.data.model.Document
+import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.export.CompressionPreset
+import com.pagesnap.scanner.core.export.DocumentExportManager
+import com.pagesnap.scanner.core.export.ExportOptions
+import com.pagesnap.scanner.core.export.PaperSize
 import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +111,7 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     repository: DocumentRepository,
+    exportManager: DocumentExportManager,
     dispatchers: DispatcherProvider,
     onStartScan: (documentId: String, mode: ScanMode) -> Unit,
     onOpenDocument: (documentId: String) -> Unit,
@@ -198,31 +214,12 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            colors = listOf(Color(0xFF0A4D3C), Color(0xFF10B981))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DocumentScanner,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "PageSnap",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            PageSnapBrandMark()
+                            Text(
+                                text = "PageSnap",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
@@ -253,7 +250,7 @@ fun HomeScreen(
                             mergeMode = true
                             selectedForMerge = emptyList()
                         }) {
-                            Icon(Icons.Default.MergeType, contentDescription = "Merge documents")
+                            Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = "Merge documents")
                         }
                     }
                     if (!mergeMode) {
@@ -281,6 +278,7 @@ fun HomeScreen(
                                 if (selectedForMerge.size < 2 || isImporting) return@Button
                                 scope.launch {
                                     isImporting = true
+                                    importProgressText = "Merging documents..."
                                     try {
                                         val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
                                         val merged = repository.mergeDocuments(
@@ -294,6 +292,7 @@ fun HomeScreen(
                                         snackbarHost.showSnackbar(e.message ?: "Could not merge documents.")
                                     } finally {
                                         isImporting = false
+                                        importProgressText = null
                                     }
                                 }
                             },
@@ -303,7 +302,7 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .height(52.dp)
                         ) {
-                            Icon(Icons.Default.MergeType, contentDescription = null)
+                            Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text("Merge ${selectedForMerge.size} Documents into One")
                         }
@@ -321,7 +320,6 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!mergeMode) {
-                // Signature Hero Scan Card
                 HeroScanCard(
                     enabled = !isImporting,
                     onClick = {
@@ -333,7 +331,6 @@ fun HomeScreen(
                     }
                 )
 
-                // 3 sleek studio action tiles: Book | ID Card | Import PDF
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -493,6 +490,43 @@ fun HomeScreen(
                                     onOpenDocument(doc.id)
                                 }
                             },
+                            onQuickShare = {
+                                if (isImporting) return@DocumentRowCard
+                                scope.launch {
+                                    isImporting = true
+                                    importProgressText = "Preparing PDF for ${doc.title}..."
+                                    try {
+                                        val hasOcr = repository.getOcrBlocksForDocument(doc.id).isNotEmpty()
+                                        val outcome = exportManager.exportDocument(
+                                            documentId = doc.id,
+                                            options = ExportOptions(
+                                                format = if (hasOcr) ExportFormat.PDF_SEARCHABLE else ExportFormat.PDF_IMAGE,
+                                                paperSize = PaperSize.A4,
+                                                jpegQuality = CompressionPreset.BALANCED.jpegQuality,
+                                                maxLongSidePx = CompressionPreset.BALANCED.maxLongSidePx,
+                                                compressionPreset = CompressionPreset.BALANCED
+                                            )
+                                        )
+                                        val file = File(outcome.record.filePath)
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/pdf"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share ${outcome.fileName}"))
+                                    } catch (e: Exception) {
+                                        snackbarHost.showSnackbar(e.message ?: "Quick share failed.")
+                                    } finally {
+                                        isImporting = false
+                                        importProgressText = null
+                                    }
+                                }
+                            },
                             onRename = {
                                 renameTarget = doc
                                 renameText = doc.title
@@ -557,6 +591,51 @@ fun HomeScreen(
     }
 }
 
+/**
+ * Matching in-app miniature brand mark echoing the redesigned launcher icon:
+ * sculpted sapphire-emerald card + crisp white page + glowing cyan scan beam.
+ */
+@Composable
+private fun PageSnapBrandMark() {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF0F766E), Color(0xFF0A3A3D), Color(0xFF071622))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val w = size.width
+            val h = size.height
+            // Back emerald sheet
+            drawRoundRect(
+                color = Color(0xFF34D399),
+                topLeft = Offset(w * 0.14f, h * 0.14f),
+                size = Size(w * 0.56f, h * 0.72f),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            // Front crisp white sheet
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(w * 0.26f, h * 0.10f),
+                size = Size(w * 0.58f, h * 0.76f),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            // Luminous scan beam
+            drawRoundRect(
+                color = Color(0xFF2DD4BF),
+                topLeft = Offset(w * 0.06f, h * 0.58f),
+                size = Size(w * 0.88f, h * 0.13f),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+        }
+    }
+}
+
 @Composable
 private fun HeroScanCard(
     enabled: Boolean,
@@ -571,7 +650,7 @@ private fun HeroScanCard(
             .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF0A4D3C), Color(0xFF0D7A5F), Color(0xFF109372))
+                    colors = listOf(Color(0xFF0A3A3D), Color(0xFF0D7A5F), Color(0xFF14B8A6))
                 )
             )
             .clickable(enabled = enabled, onClick = onClick)
@@ -612,7 +691,7 @@ private fun HeroScanCard(
                     Text(
                         text = "Point & hold 1s for auto-capture",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.86f)
+                        color = Color.White.copy(alpha = 0.88f)
                     )
                 }
             }
@@ -620,7 +699,7 @@ private fun HeroScanCard(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.16f)),
+                    .background(Color.White.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -753,12 +832,14 @@ private fun DocumentRowCard(
     mergeMode: Boolean,
     selectedForMerge: Boolean,
     onClick: () -> Unit,
+    onQuickShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dateLabel = remember(document.updatedAtEpochMs) {
         SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(document.updatedAtEpochMs))
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     val coverBitmap by produceState<ImageBitmap?>(
         initialValue = null,
@@ -876,27 +957,55 @@ private fun DocumentRowCard(
             }
 
             if (!mergeMode) {
-                IconButton(
-                    onClick = onRename,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = "Rename document",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Delete document",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Document options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        if (document.pageCount > 0) {
+                            DropdownMenuItem(
+                                text = { Text("Quick Share PDF") },
+                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onQuickShare()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }

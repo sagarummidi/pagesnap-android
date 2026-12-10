@@ -93,6 +93,7 @@ fun PageSnapNavHost(
         composable(Routes.HOME) {
             HomeScreen(
                 repository = container.documentRepository,
+                exportManager = container.exportManager,
                 dispatchers = container.dispatchers,
                 onStartScan = { docId, mode ->
                     navController.navigate(Routes.scan(docId, mode))

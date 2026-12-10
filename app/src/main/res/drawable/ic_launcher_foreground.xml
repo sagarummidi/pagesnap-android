@@ -1,67 +1,125 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Luminous emerald viewfinder corner brackets -->
+    <!-- Soft ambient drop shadow behind stacked pages -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M28,39 L28,30 Q28,28 30,28 L39,28"
-        android:strokeColor="#10B981"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4.2" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M69,28 L78,28 Q80,28 80,30 L80,39"
-        android:strokeColor="#10B981"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4.2" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M80,69 L80,78 Q80,80 78,80 L69,80"
-        android:strokeColor="#10B981"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4.2" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M39,80 L30,80 Q28,80 28,78 L28,69"
-        android:strokeColor="#10B981"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4.2" />
+        android:fillColor="#40020B12"
+        android:pathData="M37,33 L62,33 L75,46 L75,78 Q75,83 70,83 L42,83 Q37,83 37,78 Z" />
 
-    <!-- Crisp folded document sheet inside the viewfinder -->
-    <path
-        android:fillColor="#F8FAFC"
-        android:pathData="M40,36 L60,36 L68,44 L68,72 Q68,74 66,74 L40,74 Q38,74 38,72 L38,38 Q38,36 40,36 Z" />
+    <!-- Layered back document card (angled slightly left for 3D multi-page depth) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="56"
+        android:rotation="-8">
+        <path android:pathData="M33,31 Q33,26 38,26 L63,26 Q68,26 68,31 L68,74 Q68,79 63,79 L38,79 Q33,79 33,74 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="33"
+                    android:startY="26"
+                    android:endX="68"
+                    android:endY="79"
+                    android:type="linear">
+                    <item android:color="#5EEAD4" android:offset="0.0" />
+                    <item android:color="#10B981" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
 
-    <!-- Folded corner accent -->
-    <path
-        android:fillColor="#A7F3D0"
-        android:pathData="M60,36 L60,44 L68,44 Z" />
+    <!-- Crisp pure-white front folded document sheet -->
+    <path android:pathData="M40,27 L60,27 L73,40 L73,74 Q73,79 68,79 L40,79 Q35,79 35,74 L35,32 Q35,27 40,27 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="35"
+                android:startY="27"
+                android:endX="73"
+                android:endY="79"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#F1F5F9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- Subtle editorial text lines on the page -->
+    <!-- Subtle triangular shadow cast under the folded corner -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M44,50 L62,50"
-        android:strokeColor="#0D7A5F"
-        android:strokeLineCap="round"
-        android:strokeWidth="3.0" />
+        android:fillColor="#1C0F172A"
+        android:pathData="M60,40 L73,40 L73,43.5 L61.5,42 Z" />
+
+    <!-- Sculpted mint-teal folded corner dog-ear -->
+    <path android:pathData="M60,27 L60,36 Q60,40 64,40 L73,40 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="60"
+                android:startY="27"
+                android:endX="73"
+                android:endY="40"
+                android:type="linear">
+                <item android:color="#A7F3D0" android:offset="0.0" />
+                <item android:color="#2DD4BF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp editorial document lines (upper half, already scanned) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M44,58 L62,58"
-        android:strokeColor="#64748B"
-        android:strokeLineCap="round"
-        android:strokeWidth="2.6" />
+        android:fillColor="#0D9488"
+        android:pathData="M42.5,39.5 L54.5,39.5 Q56,39.5 56,41 Q56,42.5 54.5,42.5 L42.5,42.5 Q41,42.5 41,41 Q41,39.5 42.5,39.5 Z" />
     <path
-        android:fillColor="#00000000"
-        android:pathData="M44,65 L56,65"
-        android:strokeColor="#94A3B8"
-        android:strokeLineCap="round"
-        android:strokeWidth="2.6" />
+        android:fillColor="#94A3B8"
+        android:pathData="M42.5,47.5 L64.5,47.5 Q66,47.5 66,49 Q66,50.5 64.5,50.5 L42.5,50.5 Q41,50.5 41,49 Q41,47.5 42.5,47.5 Z" />
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M42.5,54.5 L61.5,54.5 Q63,54.5 63,56 Q63,57.5 61.5,57.5 L42.5,57.5 Q41,57.5 41,56 Q41,54.5 42.5,54.5 Z" />
+
+    <!-- Luminous scan-beam light curtain trailing above the laser -->
+    <path android:pathData="M35,49 L73,49 L73,63 L35,63 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="49"
+                android:endX="54"
+                android:endY="63"
+                android:type="linear">
+                <item android:color="#002DD4BF" android:offset="0.0" />
+                <item android:color="#552DD4BF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Outer soft cyan-emerald halo around the scan beam -->
+    <path
+        android:fillColor="#552DD4BF"
+        android:pathData="M27,59.5 L81,59.5 Q84,59.5 84,62.5 Q84,65.5 81,65.5 L27,65.5 Q24,65.5 24,62.5 Q24,59.5 27,59.5 Z" />
+
+    <!-- Signature glowing laser scan bar -->
+    <path android:pathData="M28,60.8 L80,60.8 Q82,60.8 82,62.5 Q82,64.2 80,64.2 L28,64.2 Q26,64.2 26,62.5 Q26,60.8 28,60.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="26"
+                android:startY="62.5"
+                android:endX="82"
+                android:endY="62.5"
+                android:type="linear">
+                <item android:color="#14B8A6" android:offset="0.0" />
+                <item android:color="#99F6E4" android:offset="0.5" />
+                <item android:color="#14B8A6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp white specular core highlight inside the laser beam -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M34,61.8 L74,61.8 Q75,61.8 75,62.5 Q75,63.2 74,63.2 L34,63.2 Q33,63.2 33,62.5 Q33,61.8 34,61.8 Z" />
+
+    <!-- Subtle unscanned line below the laser -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M42.5,69.5 L57.5,69.5 Q59,69.5 59,71 Q59,72.5 57.5,72.5 L42.5,72.5 Q41,72.5 41,71 Q41,69.5 42.5,69.5 Z" />
 </vector>

@@ -22,7 +22,9 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,14 +71,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -95,6 +103,7 @@ import com.pagesnap.scanner.core.camera.CaptureController
 import com.pagesnap.scanner.core.camera.CaptureState
 import com.pagesnap.scanner.core.camera.CaptureUiSnapshot
 import com.pagesnap.scanner.core.common.ErrorCode
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.common.SafeLogger
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
@@ -102,8 +111,10 @@ import com.pagesnap.scanner.core.vision.IdCardComposer
 import com.pagesnap.scanner.core.vision.PageQuad
 import java.io.ByteArrayInputStream
 import com.pagesnap.scanner.core.vision.YPlanePageDetector
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
@@ -134,6 +145,7 @@ fun CameraScannerScreen(
     var hasFlashUnit by remember { mutableStateOf(false) }
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var focusRingOffset by remember { mutableStateOf<Offset?>(null) }
     var idCardFrontFile by remember { mutableStateOf<File?>(null) }
     var analysisMs by remember { mutableFloatStateOf(0f) }
     var analysisFrameWidth by remember { mutableIntStateOf(3) }
@@ -232,6 +244,29 @@ fun CameraScannerScreen(
         if (showShutterFlash) {
             delay(140)
             showShutterFlash = false
+        }
+    }
+
+    LaunchedEffect(focusRingOffset) {
+        if (focusRingOffset != null) {
+            delay(750)
+            focusRingOffset = null
+        }
+    }
+
+    val lastCapturedPage = pages.lastOrNull()
+    val lastThumbPath = lastCapturedPage?.thumbnailPath ?: lastCapturedPage?.processedPath ?: lastCapturedPage?.originalPath
+    val lastThumbBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        lastThumbPath,
+        pages.size
+    ) {
+        value = if (lastThumbPath.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                ExifBitmapDecoder.decodeUprightBounded(File(lastThumbPath), maxLongSide = 140)?.asImageBitmap()
+            }
         }
     }
 
@@ -503,6 +538,7 @@ fun CameraScannerScreen(
                         detectTapGestures { offset ->
                             val pv = previewViewRef ?: return@detectTapGestures
                             val cam = boundCamera ?: return@detectTapGestures
+                            focusRingOffset = offset
                             val pt = pv.meteringPointFactory.createPoint(offset.x, offset.y)
                             val action = FocusMeteringAction.Builder(pt)
                                 .setAutoCancelDuration(3, TimeUnit.SECONDS)
@@ -522,6 +558,48 @@ fun CameraScannerScreen(
                 gutterFraction = uiSnapshot.gutter?.xFraction ?: 0.5f,
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Subtle ID Card framing guide when in ID_CARD mode
+            if (scanMode == ScanMode.ID_CARD && replacePageId == null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cardW = size.width * 0.80f
+                    val cardH = cardW / 1.586f
+                    val left = (size.width - cardW) / 2f
+                    val top = (size.height - cardH) / 2f - 24.dp.toPx()
+                    drawRoundRect(
+                        color = Color(0xFF2DD4BF).copy(alpha = 0.85f),
+                        topLeft = Offset(left, top),
+                        size = ComposeSize(cardW, cardH),
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                        style = Stroke(
+                            width = 2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                        )
+                    )
+                }
+            }
+
+            // Animated Tap-to-Focus emerald reticle
+            focusRingOffset?.let { tapPos ->
+                val ringScale by animateFloatAsState(
+                    targetValue = 1f,
+                    label = "focusRingScale"
+                )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val radius = 34.dp.toPx() * ringScale
+                    drawCircle(
+                        color = Color(0xFF2DD4BF),
+                        radius = radius,
+                        center = tapPos,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color(0xFF2DD4BF).copy(alpha = 0.14f),
+                        radius = radius,
+                        center = tapPos
+                    )
+                }
+            }
 
             // Brief white shutter flash
             if (showShutterFlash) {
@@ -738,29 +816,56 @@ fun CameraScannerScreen(
                             Text("Cancel", color = Color.White)
                         }
                     } else {
-                        Button(
-                            onClick = { onFinishToReview(documentId) },
-                            enabled = pages.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF10B981),
-                                contentColor = Color(0xFF042016)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (pages.isNotEmpty()) Color(0xFF10B981) else Color.White.copy(alpha = 0.14f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (pages.isNotEmpty()) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.18f)
                             ),
-                            shape = RoundedCornerShape(16.dp)
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(enabled = pages.isNotEmpty()) {
+                                    onFinishToReview(documentId)
+                                }
                         ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Finish (${pages.size})", fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.padding(
+                                    start = if (lastThumbBitmap != null) 6.dp else 14.dp,
+                                    end = 14.dp,
+                                    top = 6.dp,
+                                    bottom = 6.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (lastThumbBitmap != null) {
+                                    Image(
+                                        bitmap = lastThumbBitmap!!,
+                                        contentDescription = "Last captured page",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 28.dp, height = 36.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(7.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = if (pages.isNotEmpty()) Color(0xFF042016) else Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (pages.isEmpty()) "Done" else "Done (${pages.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (pages.isNotEmpty()) Color(0xFF042016) else Color.White.copy(alpha = 0.6f)
+                                )
+                            }
                         }
                     }
-                }
-
-                if (analysisMs > 0f) {
-                    Text(
-                        text = String.format("CV analysis: %.1f ms/frame · Tap preview to focus", analysisMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f),
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
                 }
             }
         }

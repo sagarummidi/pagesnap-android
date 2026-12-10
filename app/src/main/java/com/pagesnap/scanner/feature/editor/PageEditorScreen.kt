@@ -3,10 +3,15 @@ package com.pagesnap.scanner.feature.editor
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,7 +80,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
@@ -119,6 +128,7 @@ fun PageEditorScreen(
     onRetakeWithCamera: (documentId: String, targetPageId: String, mode: ScanMode) -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val snackbarHost = remember { SnackbarHostState() }
@@ -153,7 +163,11 @@ fun PageEditorScreen(
     var pendingProfileForDialog by remember { mutableStateOf<EnhancementProfile?>(null) }
     var showReplaceDialog by remember { mutableStateOf(false) }
 
+    var zoomScale by remember(activePageId) { mutableFloatStateOf(1f) }
+    var panOffset by remember(activePageId) { mutableStateOf(Offset.Zero) }
+
     fun switchToPage(target: Page) {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         activePageId = target.id
         showOriginal = false
         isCropping = false
@@ -500,56 +514,130 @@ fun PageEditorScreen(
                         )
                     }
 
-                    // Preview area with left/right swipe navigation when not cropping
+                    // Studio Darkroom Preview with Double-Tap / Pinch-to-Zoom & Left/Right Page Swipe
                     var swipeTotalX by remember(activePageId) { mutableFloatStateOf(0f) }
-                    Box(
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .then(
-                                if (!isCropping && totalPages > 1) {
-                                    Modifier.pointerInput(activePageId, docPages, isBusy) {
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { swipeTotalX = 0f },
-                                            onHorizontalDrag = { _, dragAmount ->
-                                                swipeTotalX += dragAmount
-                                            },
-                                            onDragEnd = {
-                                                if (!isBusy) {
-                                                    if (swipeTotalX < -90f && canGoNext) {
-                                                        switchToPage(docPages[currentIndex + 1])
-                                                    } else if (swipeTotalX > 90f && canGoPrev) {
-                                                        switchToPage(docPages[currentIndex - 1])
-                                                    }
-                                                }
-                                                swipeTotalX = 0f
-                                            },
-                                            onDragCancel = { swipeTotalX = 0f }
-                                        )
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
                     ) {
-                        val bmp = previewBitmap
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = "Page preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            if (isCropping && editableQuad != null) {
-                                DraggableCropOverlay(
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .then(
+                                    if (!isCropping) {
+                                        Modifier
+                                            .pointerInput(activePageId) {
+                                                detectTapGestures(
+                                                    onDoubleTap = {
+                                                        if (zoomScale > 1.1f) {
+                                                            zoomScale = 1f
+                                                            panOffset = Offset.Zero
+                                                        } else {
+                                                            zoomScale = 2.4f
+                                                            panOffset = Offset.Zero
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .then(
+                                                if (zoomScale > 1.05f) {
+                                                    Modifier.pointerInput(activePageId, zoomScale) {
+                                                        detectTransformGestures { _, pan, zoom, _ ->
+                                                            val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                                            zoomScale = nextScale
+                                                            if (nextScale <= 1.05f) {
+                                                                panOffset = Offset.Zero
+                                                            } else {
+                                                                val maxX = size.width * (nextScale - 1f) / 2f
+                                                                val maxY = size.height * (nextScale - 1f) / 2f
+                                                                panOffset = Offset(
+                                                                    x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                                    y = (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                } else if (totalPages > 1) {
+                                                    Modifier.pointerInput(activePageId, docPages, isBusy) {
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = { swipeTotalX = 0f },
+                                                            onHorizontalDrag = { _, dragAmount ->
+                                                                swipeTotalX += dragAmount
+                                                            },
+                                                            onDragEnd = {
+                                                                if (!isBusy) {
+                                                                    if (swipeTotalX < -90f && canGoNext) {
+                                                                        switchToPage(docPages[currentIndex + 1])
+                                                                    } else if (swipeTotalX > 90f && canGoPrev) {
+                                                                        switchToPage(docPages[currentIndex - 1])
+                                                                    }
+                                                                }
+                                                                swipeTotalX = 0f
+                                                            },
+                                                            onDragCancel = { swipeTotalX = 0f }
+                                                        )
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = previewBitmap
+                            if (bmp != null) {
+                                Image(
                                     bitmap = bmp,
-                                    quad = editableQuad!!,
-                                    onQuadChange = { editableQuad = it },
-                                    modifier = Modifier.fillMaxSize()
+                                    contentDescription = "Page preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(if (isCropping) 0.dp else 8.dp)
+                                        .graphicsLayer(
+                                            scaleX = if (isCropping) 1f else zoomScale,
+                                            scaleY = if (isCropping) 1f else zoomScale,
+                                            translationX = if (isCropping) 0f else panOffset.x,
+                                            translationY = if (isCropping) 0f else panOffset.y
+                                        )
                                 )
+                                if (isCropping && editableQuad != null) {
+                                    DraggableCropOverlay(
+                                        bitmap = bmp,
+                                        quad = editableQuad!!,
+                                        onQuadChange = { editableQuad = it },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
-                        }
+                            if (!isCropping && zoomScale > 1.05f) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xCC0F172A),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(10.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        }
+                                ) {
+                                    Text(
+                                        text = String.format("%.1f× · Reset", zoomScale),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         if (isBusy) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
@@ -569,6 +657,7 @@ fun PageEditorScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
