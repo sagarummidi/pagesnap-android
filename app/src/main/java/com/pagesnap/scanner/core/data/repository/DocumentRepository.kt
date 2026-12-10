@@ -58,6 +58,14 @@ interface DocumentRepository {
         qualityFlags: Set<QualityFlag> = emptySet()
     ): Page
 
+    suspend fun replaceOriginalPage(
+        pageId: String,
+        inputStream: InputStream,
+        isSpread: Boolean? = null,
+        cornersNormalized: String? = null,
+        qualityFlags: Set<QualityFlag> = emptySet()
+    ): Page
+
     suspend fun deletePage(documentId: String, pageId: String)
 
     suspend fun recordExportStub(
@@ -220,6 +228,53 @@ class RoomDocumentRepository(
         }
         SafeLogger.info("DocumentRepository", "page_imported", mapOf("pageIndex" to page.pageIndex))
         page
+    }
+
+    override suspend fun replaceOriginalPage(
+        pageId: String,
+        inputStream: InputStream,
+        isSpread: Boolean?,
+        cornersNormalized: String?,
+        qualityFlags: Set<QualityFlag>
+    ): Page = withContext(dispatchers.io) {
+        val existing = pageDao.getById(pageId)?.toDomain()
+            ?: throw IllegalArgumentException("Page not found: $pageId")
+        val now = clockMs()
+        val versionKey = "${existing.id}_r$now"
+        val saved = storage.saveOriginal(
+            documentId = existing.documentId,
+            pageId = versionKey,
+            inputStream = inputStream
+        )
+        // Remove stale processed master so pipeline regenerates cleanly from new original
+        existing.processedPath?.let { oldProc ->
+            runCatching { java.io.File(oldProc).delete() }
+        }
+        val thumbPath = storage.generateThumbnail(
+            documentId = existing.documentId,
+            pageId = versionKey,
+            sourcePath = saved.filePath
+        )
+        // Clear stale OCR blocks for the replaced page
+        ocrBlockDao.deleteForPage(existing.id)
+
+        val updated = existing.copy(
+            originalPath = saved.filePath,
+            processedPath = null,
+            thumbnailPath = thumbPath,
+            width = saved.width,
+            height = saved.height,
+            captureTimestampEpochMs = now,
+            processingStatus = ProcessingStage.CAPTURED,
+            qualityFlags = qualityFlags,
+            isSpread = isSpread ?: existing.isSpread,
+            cornersNormalized = cornersNormalized,
+            rotationDegrees = 0
+        )
+        pageDao.update(updated.toEntity())
+        documentDao.updatePageCount(existing.documentId, pageDao.countForDocument(existing.documentId), now)
+        SafeLogger.info("DocumentRepository", "page_replaced_in_place", mapOf("pageIndex" to updated.pageIndex))
+        updated
     }
 
     override suspend fun deletePage(documentId: String, pageId: String) = withContext(dispatchers.io) {

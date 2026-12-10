@@ -115,7 +115,9 @@ fun CameraScannerScreen(
     initialMode: ScanMode,
     repository: DocumentRepository,
     onBack: () -> Unit,
-    onFinishToReview: (String) -> Unit
+    onFinishToReview: (String) -> Unit,
+    replacePageId: String? = null,
+    onPageReplaced: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -161,12 +163,23 @@ fun CameraScannerScreen(
                 var added = 0
                 for (uri in uris) {
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        repository.importOriginalPage(
-                            documentId = documentId,
-                            inputStream = stream,
-                            isSpread = scanMode == ScanMode.DOUBLE_PAGE_BOOK
-                        )
-                        added++
+                        if (replacePageId != null) {
+                            repository.replaceOriginalPage(
+                                pageId = replacePageId,
+                                inputStream = stream,
+                                isSpread = scanMode == ScanMode.DOUBLE_PAGE_BOOK
+                            )
+                            added++
+                            onPageReplaced?.invoke()
+                            return@launch
+                        } else {
+                            repository.importOriginalPage(
+                                documentId = documentId,
+                                inputStream = stream,
+                                isSpread = scanMode == ScanMode.DOUBLE_PAGE_BOOK
+                            )
+                            added++
+                        }
                     }
                 }
                 snackbarHost.showSnackbar("Imported $added page(s).")
@@ -240,13 +253,23 @@ fun CameraScannerScreen(
                     scope.launch {
                         try {
                             FileInputStream(tmpFile).use { fis ->
-                                repository.importOriginalPage(
-                                    documentId = documentId,
-                                    inputStream = fis,
-                                    isSpread = currentMode == ScanMode.DOUBLE_PAGE_BOOK,
-                                    cornersNormalized = snapshotQuad?.serializeNormalized(),
-                                    qualityFlags = snapshotFlags
-                                )
+                                if (replacePageId != null) {
+                                    repository.replaceOriginalPage(
+                                        pageId = replacePageId,
+                                        inputStream = fis,
+                                        isSpread = currentMode == ScanMode.DOUBLE_PAGE_BOOK,
+                                        cornersNormalized = snapshotQuad?.serializeNormalized(),
+                                        qualityFlags = snapshotFlags
+                                    )
+                                } else {
+                                    repository.importOriginalPage(
+                                        documentId = documentId,
+                                        inputStream = fis,
+                                        isSpread = currentMode == ScanMode.DOUBLE_PAGE_BOOK,
+                                        cornersNormalized = snapshotQuad?.serializeNormalized(),
+                                        qualityFlags = snapshotFlags
+                                    )
+                                }
                             }
                             tmpFile.delete()
                             showShutterFlash = true
@@ -254,6 +277,10 @@ fun CameraScannerScreen(
                             captureInFlight.set(false)
                             controller.onCaptureCompleted(snapshotHash, System.currentTimeMillis())
                             SafeLogger.info("CameraScanner", if (isAuto) "auto_captured" else "manual_captured")
+                            if (replacePageId != null) {
+                                delay(160)
+                                onPageReplaced?.invoke()
+                            }
                         } catch (e: Exception) {
                             tmpFile.delete()
                             captureInFlight.set(false)
@@ -483,7 +510,7 @@ fun CameraScannerScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            if (pages.isEmpty()) {
+                            if (replacePageId == null && pages.isEmpty()) {
                                 scope.launch {
                                     runCatching { repository.deleteDocument(documentId) }
                                     onBack()
@@ -655,19 +682,28 @@ fun CameraScannerScreen(
                         )
                     }
 
-                    // Finish & Page Count Button
-                    Button(
-                        onClick = { onFinishToReview(documentId) },
-                        enabled = pages.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF10B981),
-                            contentColor = Color(0xFF042016)
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Finish (${pages.size})", fontWeight = FontWeight.SemiBold)
+                    // Finish & Page Count Button (or Cancel when retaking a single page)
+                    if (replacePageId != null) {
+                        OutlinedButton(
+                            onClick = onBack,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text("Cancel", color = Color.White)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onFinishToReview(documentId) },
+                            enabled = pages.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF10B981),
+                                contentColor = Color(0xFF042016)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Finish (${pages.size})", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 

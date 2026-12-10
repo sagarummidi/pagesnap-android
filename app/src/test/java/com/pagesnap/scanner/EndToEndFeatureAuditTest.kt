@@ -413,4 +413,74 @@ class EndToEndFeatureAuditTest {
         helper.close()
         ctx.deleteDatabase(dbName)
     }
+
+    @Test
+    fun applyProfileToDocument_appliesEffectAcrossAllPagesWithProgress() = runTest {
+        val doc = repo.createDraftDocument("Batch Effect Test")
+        val makeJpg = { tint: Int ->
+            val b = Bitmap.createBitmap(240, 320, Bitmap.Config.ARGB_8888)
+            b.eraseColor(tint)
+            val baos = ByteArrayOutputStream()
+            b.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+            b.recycle()
+            baos.toByteArray()
+        }
+        repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(Color.rgb(245, 240, 230))), cornersNormalized = PageQuad.fullFrame().serializeNormalized())
+        repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(Color.rgb(230, 245, 240))), cornersNormalized = PageQuad.fullFrame().serializeNormalized())
+        repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(Color.rgb(240, 235, 248))), cornersNormalized = PageQuad.fullFrame().serializeNormalized())
+
+        val progressEvents = mutableListOf<Pair<Int, Int>>()
+        val updated = pipeline.applyProfileToDocument(doc.id, EnhancementProfile.BLACK_AND_WHITE) { done, total ->
+            progressEvents += (done to total)
+        }
+
+        assertEquals(3, updated)
+        assertEquals(listOf(1 to 3, 2 to 3, 3 to 3), progressEvents)
+        val pages = repo.getPages(doc.id)
+        assertEquals(3, pages.size)
+        assertTrue(pages.all { it.enhancementProfile == EnhancementProfile.BLACK_AND_WHITE })
+        assertTrue(pages.all { it.processingStatus == ProcessingStage.PROCESSED })
+    }
+
+    @Test
+    fun replaceOriginalPage_replacesExactMiddlePageInPlaceAndClearsStaleOcr() = runTest {
+        val doc = repo.createDraftDocument("Replace In Place Test")
+        val makeJpg = { w: Int, h: Int, tint: Int ->
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            b.eraseColor(tint)
+            val baos = ByteArrayOutputStream()
+            b.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+            b.recycle()
+            baos.toByteArray()
+        }
+        val p1 = repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(240, 320, Color.rgb(240, 240, 240))))
+        val p2 = repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(240, 320, Color.rgb(200, 200, 200))))
+        val p3 = repo.importOriginalPage(doc.id, ByteArrayInputStream(makeJpg(240, 320, Color.rgb(230, 230, 230))))
+
+        // Attach stale OCR to p2
+        repo.replaceOcrBlocks(
+            p2.id,
+            listOf(OcrBlock("stale1", p2.id, "Old blurry text", DocumentBlockType.PARAGRAPH.name, "0.1,0.1,0.9,0.2", 0.7f, 0))
+        )
+        assertEquals(1, repo.getOcrBlocksForDocument(doc.id).size)
+
+        // Replace middle page p2 with a new larger image
+        val replaced = repo.replaceOriginalPage(
+            pageId = p2.id,
+            inputStream = ByteArrayInputStream(makeJpg(360, 480, Color.rgb(250, 248, 242)))
+        )
+
+        assertEquals(p2.id, replaced.id)
+        assertEquals(1, replaced.pageIndex) // Exact same middle position!
+        assertEquals(360, replaced.width)
+        assertEquals(480, replaced.height)
+        assertEquals(ProcessingStage.CAPTURED, replaced.processingStatus)
+        assertNull(replaced.processedPath)
+
+        // Document order remains [p1, p2, p3] and stale OCR is cleared
+        val pages = repo.getPages(doc.id)
+        assertEquals(listOf(p1.id, p2.id, p3.id), pages.map { it.id })
+        assertEquals(listOf(0, 1, 2), pages.map { it.pageIndex })
+        assertTrue(repo.getOcrBlocksForDocument(doc.id).isEmpty())
+    }
 }

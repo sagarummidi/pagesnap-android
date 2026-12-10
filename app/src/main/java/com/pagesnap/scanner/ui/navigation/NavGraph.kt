@@ -18,12 +18,14 @@ import com.pagesnap.scanner.feature.settings.SettingsScreen
 object Routes {
     const val HOME = "home"
     const val SCAN = "scan/{docId}/{mode}"
+    const val REPLACE_SCAN = "replace_scan/{docId}/{pageId}/{mode}"
     const val REVIEW = "review/{docId}"
     const val EDITOR = "editor/{pageId}"
     const val EXPORT = "export/{docId}"
     const val SETTINGS = "settings"
 
     fun scan(docId: String, mode: ScanMode) = "scan/$docId/${mode.name}"
+    fun replaceScan(docId: String, pageId: String, mode: ScanMode) = "replace_scan/$docId/$pageId/${mode.name}"
     fun review(docId: String) = "review/$docId"
     fun editor(pageId: String) = "editor/$pageId"
     fun export(docId: String) = "export/$docId"
@@ -73,6 +75,29 @@ fun PageSnapNavHost(container: AppContainer) {
         }
 
         composable(
+            route = Routes.REPLACE_SCAN,
+            arguments = listOf(
+                navArgument("docId") { type = NavType.StringType },
+                navArgument("pageId") { type = NavType.StringType },
+                navArgument("mode") { type = NavType.StringType }
+            )
+        ) { entry ->
+            val docId = entry.arguments?.getString("docId").orEmpty()
+            val pageId = entry.arguments?.getString("pageId").orEmpty()
+            val modeName = entry.arguments?.getString("mode") ?: ScanMode.SINGLE_PAGE.name
+            val mode = runCatching { ScanMode.valueOf(modeName) }.getOrDefault(ScanMode.SINGLE_PAGE)
+            CameraScannerScreen(
+                documentId = docId,
+                initialMode = mode,
+                repository = container.documentRepository,
+                onBack = { navController.popBackStack() },
+                onFinishToReview = { navController.popBackStack() },
+                replacePageId = pageId,
+                onPageReplaced = { navController.popBackStack() }
+            )
+        }
+
+        composable(
             route = Routes.REVIEW,
             arguments = listOf(navArgument("docId") { type = NavType.StringType })
         ) { entry ->
@@ -101,7 +126,10 @@ fun PageSnapNavHost(container: AppContainer) {
                 pipeline = container.pageProcessingPipeline,
                 ocrPipeline = container.ocrPipeline,
                 dispatchers = container.dispatchers,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onRetakeWithCamera = { docId, targetPageId, mode ->
+                    navController.navigate(Routes.replaceScan(docId, targetPageId, mode))
+                }
             )
         }
 

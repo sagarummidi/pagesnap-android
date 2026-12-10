@@ -302,6 +302,27 @@ class PageProcessingPipeline(
             baos.toByteArray()
         }
 
+    suspend fun applyProfileToDocument(
+        documentId: String,
+        profile: EnhancementProfile,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    ): Int {
+        val pages = repository.getPages(documentId)
+        val total = pages.size
+        var updatedCount = 0
+        pages.forEachIndexed { idx, page ->
+            processPage(
+                pageId = page.id,
+                profile = profile,
+                extraRotationDegrees = page.rotationDegrees,
+                skipAutoRedetect = page.processedPath != null
+            )
+            updatedCount++
+            onProgress?.invoke(idx + 1, total)
+        }
+        return updatedCount
+    }
+
     suspend fun processPendingPagesForDocument(documentId: String): Int {
         val pages = repository.getPages(documentId)
         var processedCount = 0

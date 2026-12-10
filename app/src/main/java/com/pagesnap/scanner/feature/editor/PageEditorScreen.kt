@@ -1,8 +1,12 @@
 package com.pagesnap.scanner.feature.editor
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,16 +22,21 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,18 +50,23 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,20 +81,25 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ExifBitmapDecoder
+import com.pagesnap.scanner.core.common.ProcessingStage
 import com.pagesnap.scanner.core.data.model.EnhancementProfile
+import com.pagesnap.scanner.core.data.model.Page
 import com.pagesnap.scanner.core.data.model.QualityFlag
+import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.ocr.BlockStructureClassifier
 import com.pagesnap.scanner.core.ocr.OcrPipeline
 import com.pagesnap.scanner.core.vision.NormPoint
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import com.pagesnap.scanner.core.vision.PageQuad
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -96,20 +115,107 @@ fun PageEditorScreen(
     pipeline: PageProcessingPipeline,
     ocrPipeline: OcrPipeline,
     dispatchers: DispatcherProvider,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRetakeWithCamera: (documentId: String, targetPageId: String, mode: ScanMode) -> Unit
 ) {
-    val page by repository.observePage(pageId).collectAsState(initial = null)
-    val ocrBlocks by repository.observeOcrBlocks(pageId).collectAsState(initial = emptyList())
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val snackbarHost = remember { SnackbarHostState() }
+
+    // Active page ID can change seamlessly via Left/Right swipe or < / > buttons
+    var activePageId by rememberSaveable(pageId) { mutableStateOf(pageId) }
+    val page by repository.observePage(activePageId).collectAsState(initial = null)
+    val docId = page?.documentId
+    val docPages by remember(docId) {
+        if (docId != null) repository.observePages(docId) else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val ocrBlocks by remember(activePageId) {
+        repository.observeOcrBlocks(activePageId)
+    }.collectAsState(initial = emptyList())
+
+    val currentIndex = remember(docPages, activePageId) {
+        docPages.indexOfFirst { it.id == activePageId }
+    }
+    val totalPages = docPages.size
+    val canGoPrev = currentIndex > 0
+    val canGoNext = currentIndex in 0 until (totalPages - 1)
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Image, 1 = OCR Text
     var showOriginal by remember { mutableStateOf(false) }
     var isCropping by remember { mutableStateOf(false) }
     var editableQuad by remember { mutableStateOf<PageQuad?>(null) }
     var isBusy by remember { mutableStateOf(false) }
+    var busyMessage by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
+
+    // Dialog states
+    var pendingProfileForDialog by remember { mutableStateOf<EnhancementProfile?>(null) }
+    var showReplaceDialog by remember { mutableStateOf(false) }
+
+    fun switchToPage(target: Page) {
+        activePageId = target.id
+        showOriginal = false
+        isCropping = false
+        editableQuad = null
+    }
+
+    // Auto-process freshly retaken/replaced page when returning from camera
+    LaunchedEffect(activePageId, page?.processingStatus, page?.captureTimestampEpochMs) {
+        val cur = page ?: return@LaunchedEffect
+        if (cur.processingStatus == ProcessingStage.CAPTURED && !isBusy) {
+            isBusy = true
+            busyMessage = "Enhancing new scan..."
+            try {
+                pipeline.processPage(
+                    pageId = cur.id,
+                    profile = cur.enhancementProfile,
+                    extraRotationDegrees = 0,
+                    skipAutoRedetect = false
+                )
+                reloadTick++
+            } catch (_: Exception) {
+                // Keep original visible if enhancement fails
+            } finally {
+                isBusy = false
+                busyMessage = null
+            }
+        }
+    }
+
+    val replaceFromGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val cur = page ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            busyMessage = "Replacing page..."
+            try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    repository.replaceOriginalPage(
+                        pageId = cur.id,
+                        inputStream = stream
+                    )
+                }
+                pipeline.processPage(
+                    pageId = cur.id,
+                    profile = cur.enhancementProfile,
+                    extraRotationDegrees = 0,
+                    skipAutoRedetect = false
+                )
+                showOriginal = false
+                isCropping = false
+                reloadTick++
+                snackbarHost.showSnackbar("Page ${cur.pageIndex + 1} replaced in place.")
+            } catch (e: Exception) {
+                snackbarHost.showSnackbar(e.message ?: "Could not replace image.")
+            } finally {
+                isBusy = false
+                busyMessage = null
+            }
+        }
+    }
 
     val savedRotation = page?.rotationDegrees ?: 0
     val useOriginalSource = isCropping || showOriginal || page?.processedPath == null
@@ -117,8 +223,10 @@ fun PageEditorScreen(
 
     val previewBitmap by produceState<ImageBitmap?>(
         initialValue = null,
+        activePageId,
         displayPath,
         page?.processingStatus,
+        page?.captureTimestampEpochMs,
         useOriginalSource,
         savedRotation,
         reloadTick
@@ -136,17 +244,126 @@ fun PageEditorScreen(
     val canSplitSpread = (page?.isSpread == true) ||
         ((page?.width ?: 0) > (page?.height ?: 1) * 1.15f)
 
+    // Dialog: Apply selected effect to This Page Only vs All Pages
+    val dialogProfile = pendingProfileForDialog
+    if (dialogProfile != null && docId != null) {
+        val pageNum = (page?.pageIndex ?: 0) + 1
+        AlertDialog(
+            onDismissRequest = { pendingProfileForDialog = null },
+            title = { Text("Apply ${profileLabel(dialogProfile)}") },
+            text = {
+                Text("Apply this effect only to Page $pageNum, or to all $totalPages pages in this document?")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val chosen = dialogProfile
+                    pendingProfileForDialog = null
+                    showOriginal = false
+                    scope.launch {
+                        isBusy = true
+                        busyMessage = "Applying ${profileLabel(chosen)} (1/$totalPages)..."
+                        try {
+                            val count = pipeline.applyProfileToDocument(docId, chosen) { done, total ->
+                                busyMessage = "Applying ${profileLabel(chosen)} ($done/$total)..."
+                            }
+                            reloadTick++
+                            snackbarHost.showSnackbar("Applied ${profileLabel(chosen)} to all $count pages.")
+                        } catch (e: Exception) {
+                            snackbarHost.showSnackbar(e.message ?: "Failed to apply effect to all pages.")
+                        } finally {
+                            isBusy = false
+                            busyMessage = null
+                        }
+                    }
+                }) {
+                    Text("All Pages ($totalPages)")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { pendingProfileForDialog = null }) {
+                        Text("Cancel")
+                    }
+                    OutlinedButton(onClick = {
+                        val chosen = dialogProfile
+                        pendingProfileForDialog = null
+                        showOriginal = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Applying ${profileLabel(chosen)}..."
+                            try {
+                                pipeline.processPage(
+                                    pageId = activePageId,
+                                    profile = chosen,
+                                    extraRotationDegrees = savedRotation,
+                                    skipAutoRedetect = page?.processedPath != null
+                                )
+                                reloadTick++
+                            } catch (e: Exception) {
+                                snackbarHost.showSnackbar(e.message ?: "Enhancement failed.")
+                            } finally {
+                                isBusy = false
+                                busyMessage = null
+                            }
+                        }
+                    }) {
+                        Text("This Page")
+                    }
+                }
+            }
+        )
+    }
+
+    // Dialog: Retake with Camera or Replace from Gallery (in the exact same position)
+    if (showReplaceDialog && page != null) {
+        val cur = page!!
+        AlertDialog(
+            onDismissRequest = { showReplaceDialog = false },
+            title = { Text("Replace Page ${cur.pageIndex + 1}") },
+            text = {
+                Text("Retake with the camera or pick a photo from gallery. It will replace Page ${cur.pageIndex + 1} in the exact same position.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showReplaceDialog = false
+                    val mode = if (cur.isSpread) ScanMode.DOUBLE_PAGE_BOOK else ScanMode.SINGLE_PAGE
+                    onRetakeWithCamera(cur.documentId, cur.id, mode)
+                }) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retake Camera")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showReplaceDialog = false }) {
+                        Text("Cancel")
+                    }
+                    OutlinedButton(onClick = {
+                        showReplaceDialog = false
+                        replaceFromGalleryLauncher.launch("image/*")
+                    }) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery")
+                    }
+                }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     val idx = (page?.pageIndex ?: 0) + 1
+                    val countPart = if (totalPages > 1) " / $totalPages" else ""
                     val suffix = when {
-                        isCropping -> " (Adjust Crop)"
+                        isCropping -> " (Crop)"
                         showOriginal -> " (Original)"
                         else -> ""
                     }
-                    Text("Page $idx$suffix")
+                    Text("Page $idx$countPart$suffix")
                 },
                 navigationIcon = {
                     IconButton(onClick = {
@@ -157,37 +374,31 @@ fun PageEditorScreen(
                 },
                 actions = {
                     if (activeTab == 0 && !isCropping) {
+                        IconButton(onClick = {
+                            if (!isBusy) showReplaceDialog = true
+                        }) {
+                            Icon(Icons.Default.CameraAlt, contentDescription = "Retake or replace page")
+                        }
                         if (canSplitSpread) {
                             IconButton(onClick = {
                                 if (isBusy) return@IconButton
                                 scope.launch {
                                     isBusy = true
+                                    busyMessage = "Splitting spread..."
                                     try {
-                                        pipeline.splitSpreadPage(pageId)
+                                        pipeline.splitSpreadPage(activePageId)
                                         reloadTick++
                                         snackbarHost.showSnackbar("Split 2-page spread into Left & Right pages.")
                                     } catch (e: Exception) {
                                         snackbarHost.showSnackbar(e.message ?: "Could not split spread.")
                                     } finally {
                                         isBusy = false
+                                        busyMessage = null
                                     }
                                 }
                             }) {
                                 Icon(Icons.Default.CallSplit, contentDescription = "Split 2-page spread")
                             }
-                        }
-                        IconButton(onClick = {
-                            val currentQuad = PageQuad.deserializeNormalized(page?.cornersNormalized)
-                                ?: PageQuad(
-                                    topLeft = NormPoint(0.06f, 0.06f),
-                                    topRight = NormPoint(0.94f, 0.06f),
-                                    bottomRight = NormPoint(0.94f, 0.94f),
-                                    bottomLeft = NormPoint(0.06f, 0.94f)
-                                )
-                            editableQuad = currentQuad
-                            isCropping = true
-                        }) {
-                            Icon(Icons.Default.Crop, contentDescription = "Adjust 4-corner crop")
                         }
                         IconButton(onClick = { showOriginal = !showOriginal }) {
                             Icon(Icons.Default.Compare, contentDescription = "Compare original and processed")
@@ -216,6 +427,40 @@ fun PageEditorScreen(
                 TabRow(selectedTabIndex = activeTab) {
                     Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Image") })
                     Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("OCR Text (${ocrBlocks.size})") })
+                }
+
+                // Quick page switcher strip when document has multiple pages
+                if (totalPages > 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            IconButton(
+                                onClick = { if (canGoPrev) switchToPage(docPages[currentIndex - 1]) },
+                                enabled = canGoPrev && !isBusy
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous page")
+                            }
+                            Text(
+                                text = "Swipe left or right · Page ${currentIndex + 1} of $totalPages",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            IconButton(
+                                onClick = { if (canGoNext) switchToPage(docPages[currentIndex + 1]) },
+                                enabled = canGoNext && !isBusy
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next page")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -255,10 +500,37 @@ fun PageEditorScreen(
                         )
                     }
 
+                    // Preview area with left/right swipe navigation when not cropping
+                    var swipeTotalX by remember(activePageId) { mutableFloatStateOf(0f) }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .weight(1f)
+                            .then(
+                                if (!isCropping && totalPages > 1) {
+                                    Modifier.pointerInput(activePageId, docPages, isBusy) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { swipeTotalX = 0f },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                swipeTotalX += dragAmount
+                                            },
+                                            onDragEnd = {
+                                                if (!isBusy) {
+                                                    if (swipeTotalX < -90f && canGoNext) {
+                                                        switchToPage(docPages[currentIndex + 1])
+                                                    } else if (swipeTotalX > 90f && canGoPrev) {
+                                                        switchToPage(docPages[currentIndex - 1])
+                                                    }
+                                                }
+                                                swipeTotalX = 0f
+                                            },
+                                            onDragCancel = { swipeTotalX = 0f }
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         val bmp = previewBitmap
@@ -278,7 +550,26 @@ fun PageEditorScreen(
                                 )
                             }
                         }
-                        if (isBusy) CircularProgressIndicator()
+                        if (isBusy) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator()
+                                    if (!busyMessage.isNullOrBlank()) {
+                                        Text(
+                                            text = busyMessage!!,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     val activeProfile = page?.enhancementProfile ?: EnhancementProfile.ORIGINAL_COLOR
@@ -293,8 +584,9 @@ fun PageEditorScreen(
                                     if (isBusy) return@OutlinedButton
                                     scope.launch {
                                         isBusy = true
+                                        busyMessage = "Detecting edges..."
                                         try {
-                                            val detected = pipeline.autoDetectCorners(pageId, extraRotationDegrees = savedRotation)
+                                            val detected = pipeline.autoDetectCorners(activePageId, extraRotationDegrees = savedRotation)
                                             if (detected != null) {
                                                 editableQuad = detected
                                                 snackbarHost.showSnackbar("Auto-detected page edges.")
@@ -303,6 +595,7 @@ fun PageEditorScreen(
                                             }
                                         } finally {
                                             isBusy = false
+                                            busyMessage = null
                                         }
                                     }
                                 },
@@ -331,12 +624,13 @@ fun PageEditorScreen(
                                     if (isBusy) return@Button
                                     scope.launch {
                                         isBusy = true
+                                        busyMessage = "Applying crop..."
                                         try {
                                             repository.updatePage(
                                                 curPage.copy(cornersNormalized = targetQuad.serializeNormalized())
                                             )
                                             pipeline.processPage(
-                                                pageId = pageId,
+                                                pageId = activePageId,
                                                 profile = activeProfile,
                                                 extraRotationDegrees = savedRotation,
                                                 conservativeMargin = 0f,
@@ -350,6 +644,7 @@ fun PageEditorScreen(
                                             snackbarHost.showSnackbar(e.message ?: "Failed to apply crop.")
                                         } finally {
                                             isBusy = false
+                                            busyMessage = null
                                         }
                                     }
                                 },
@@ -363,27 +658,34 @@ fun PageEditorScreen(
                             }
                         }
                     } else {
+                        // Enhancement Effect Filter Chips — asks "This Page" vs "All Pages" when > 1 page
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(EnhancementProfile.entries) { profile ->
                                 FilterChip(
                                     selected = activeProfile == profile && !showOriginal,
                                     onClick = {
                                         if (isBusy) return@FilterChip
-                                        showOriginal = false
-                                        scope.launch {
-                                            isBusy = true
-                                            try {
-                                                pipeline.processPage(
-                                                    pageId = pageId,
-                                                    profile = profile,
-                                                    extraRotationDegrees = savedRotation,
-                                                    skipAutoRedetect = page?.processedPath != null
-                                                )
-                                                reloadTick++
-                                            } catch (e: Exception) {
-                                                snackbarHost.showSnackbar(e.message ?: "Enhancement failed.")
-                                            } finally {
-                                                isBusy = false
+                                        if (totalPages > 1) {
+                                            pendingProfileForDialog = profile
+                                        } else {
+                                            showOriginal = false
+                                            scope.launch {
+                                                isBusy = true
+                                                busyMessage = "Applying ${profileLabel(profile)}..."
+                                                try {
+                                                    pipeline.processPage(
+                                                        pageId = activePageId,
+                                                        profile = profile,
+                                                        extraRotationDegrees = savedRotation,
+                                                        skipAutoRedetect = page?.processedPath != null
+                                                    )
+                                                    reloadTick++
+                                                } catch (e: Exception) {
+                                                    snackbarHost.showSnackbar(e.message ?: "Enhancement failed.")
+                                                } finally {
+                                                    isBusy = false
+                                                    busyMessage = null
+                                                }
                                             }
                                         }
                                     },
@@ -423,9 +725,10 @@ fun PageEditorScreen(
                                     val nextRotation = (savedRotation + 90) % 360
                                     scope.launch {
                                         isBusy = true
+                                        busyMessage = "Rotating..."
                                         try {
                                             pipeline.processPage(
-                                                pageId = pageId,
+                                                pageId = activePageId,
                                                 profile = activeProfile,
                                                 extraRotationDegrees = nextRotation,
                                                 skipAutoRedetect = false
@@ -433,6 +736,7 @@ fun PageEditorScreen(
                                             reloadTick++
                                         } finally {
                                             isBusy = false
+                                            busyMessage = null
                                         }
                                     }
                                 },
@@ -447,26 +751,36 @@ fun PageEditorScreen(
 
                             OutlinedButton(
                                 onClick = {
-                                    if (isBusy) return@OutlinedButton
-                                    scope.launch {
-                                        isBusy = true
-                                        try {
-                                            pipeline.resetToOriginal(pageId)
-                                            showOriginal = false
-                                            reloadTick++
-                                            snackbarHost.showSnackbar("Reset to untouched original.")
-                                        } finally {
-                                            isBusy = false
-                                        }
-                                    }
+                                    if (!isBusy) showReplaceDialog = true
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                             ) {
-                                Icon(Icons.Default.RestartAlt, contentDescription = null)
+                                Icon(Icons.Default.CameraAlt, contentDescription = null)
                                 Spacer(Modifier.width(4.dp))
-                                Text("Reset")
+                                Text("Retake")
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (isBusy) return@IconButton
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Resetting..."
+                                        try {
+                                            pipeline.resetToOriginal(activePageId)
+                                            showOriginal = false
+                                            reloadTick++
+                                            snackbarHost.showSnackbar("Reset to untouched original.")
+                                        } finally {
+                                            isBusy = false
+                                            busyMessage = null
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.RestartAlt, contentDescription = "Reset to original")
                             }
                         }
                     }
@@ -484,13 +798,15 @@ fun PageEditorScreen(
                             if (isBusy) return@OutlinedButton
                             scope.launch {
                                 isBusy = true
+                                busyMessage = "Running OCR..."
                                 try {
-                                    val res = ocrPipeline.recognizePage(pageId)
+                                    val res = ocrPipeline.recognizePage(activePageId)
                                     snackbarHost.showSnackbar("Recognized ${res.blocks.size} text block(s).")
                                 } catch (e: Exception) {
                                     snackbarHost.showSnackbar("OCR failed — you can retry safely.")
                                 } finally {
                                     isBusy = false
+                                    busyMessage = null
                                 }
                             }
                         },
