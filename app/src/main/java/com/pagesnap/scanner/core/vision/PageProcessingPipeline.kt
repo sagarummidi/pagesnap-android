@@ -35,7 +35,8 @@ class PageProcessingPipeline(
     suspend fun processPage(
         pageId: String,
         profile: EnhancementProfile? = null,
-        extraRotationDegrees: Int = 0
+        extraRotationDegrees: Int = 0,
+        conservativeMargin: Float = 0.018f
     ): Page = processingMutex.withLock {
         withContext(dispatchers.default) {
             val current = repository.getPage(pageId)
@@ -58,7 +59,7 @@ class PageProcessingPipeline(
                 try {
                     val quad = PageQuad.deserializeNormalized(current.cornersNormalized)
                     warped = if (quad != null && quad.isConvex()) {
-                        PerspectiveWarper.warp(decoded, quad, conservativeMargin = 0.025f, maxLongSide = 2048)
+                        PerspectiveWarper.warp(decoded, quad, conservativeMargin = conservativeMargin, maxLongSide = 2048)
                     } else {
                         decoded
                     }

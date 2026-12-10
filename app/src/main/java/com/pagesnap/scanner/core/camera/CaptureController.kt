@@ -26,11 +26,11 @@ data class CaptureConfig(
     val autoCaptureEnabled: Boolean = true,
     val stabilityWindowMs: Long = 650L,
     val cooldownMs: Long = 1200L,
-    val maxCornerDelta: Float = 0.018f,
-    val minBrightness: Float = 42f,
-    val minSharpnessVar: Float = 18f,
+    val maxCornerDelta: Float = 0.022f,
+    val minBrightness: Float = 38f,
+    val minSharpnessVar: Float = 12f,
     val minPageTurnHamming: Int = 9,
-    val clipEdgeMargin: Float = 0.012f
+    val clipEdgeMargin: Float = 0.004f
 )
 
 data class CaptureUiSnapshot(
@@ -98,6 +98,26 @@ class CaptureController(
         stableSinceMs = 0L
     }
 
+    private fun isTrulyClipped(quad: PageQuad?): Boolean {
+        if (quad == null) return false
+        val hardMargin = config.clipEdgeMargin.coerceAtMost(0.004f)
+        val hardHi = 1f - hardMargin
+        val softMargin = (config.clipEdgeMargin * 2f).coerceAtMost(0.008f)
+        val softHi = 1f - softMargin
+
+        var hardHits = 0
+        var softHits = 0
+        for (pt in quad.points()) {
+            if (pt.x <= hardMargin || pt.x >= hardHi || pt.y <= hardMargin || pt.y >= hardHi) {
+                hardHits++
+            }
+            if (pt.x <= softMargin || pt.x >= softHi || pt.y <= softMargin || pt.y >= softHi) {
+                softHits++
+            }
+        }
+        return hardHits >= 1 || softHits >= 2
+    }
+
     fun onFrameAnalyzed(result: PageDetectionResult, nowMs: Long): CaptureUiSnapshot {
         if (state == CaptureState.CAPTURING) {
             return CaptureUiSnapshot(
@@ -118,7 +138,7 @@ class CaptureController(
         val flags = mutableSetOf<QualityFlag>()
         if (result.quality.meanBrightness < config.minBrightness) flags += QualityFlag.LOW_LIGHT
         if (result.quality.sharpnessLaplacianVar < config.minSharpnessVar) flags += QualityFlag.BLURRY
-        val isClipped = (result.quad?.isClipped(config.clipEdgeMargin) == true) || (smoothed?.isClipped(config.clipEdgeMargin) == true)
+        val isClipped = isTrulyClipped(result.quad) || isTrulyClipped(smoothed)
         if (isClipped) flags += QualityFlag.CLIPPED
 
         // Handle post-capture cooldown & page-turn wait so the same page is never captured twice

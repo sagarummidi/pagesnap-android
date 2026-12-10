@@ -1,7 +1,11 @@
 package com.pagesnap.scanner.feature.editor
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +22,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,21 +57,30 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.exifinterface.media.ExifInterface
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.data.model.EnhancementProfile
 import com.pagesnap.scanner.core.data.model.QualityFlag
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.ocr.BlockStructureClassifier
 import com.pagesnap.scanner.core.ocr.OcrPipeline
+import com.pagesnap.scanner.core.vision.NormPoint
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
+import com.pagesnap.scanner.core.vision.PageQuad
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.hypot
 import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,26 +101,30 @@ fun PageEditorScreen(
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Image, 1 = OCR Text
     var showOriginal by remember { mutableStateOf(false) }
+    var isCropping by remember { mutableStateOf(false) }
+    var editableQuad by remember { mutableStateOf<PageQuad?>(null) }
     var isBusy by remember { mutableStateOf(false) }
     var rotationOffset by remember { mutableIntStateOf(0) }
+    var reloadTick by remember { mutableIntStateOf(0) }
 
-    val displayPath = if (showOriginal || page?.processedPath == null) {
-        page?.originalPath
-    } else {
-        page?.processedPath
-    }
+    val useOriginalSource = isCropping || showOriginal || page?.processedPath == null
+    val displayPath = if (useOriginalSource) page?.originalPath else page?.processedPath
 
-    val previewBitmap by produceState<ImageBitmap?>(initialValue = null, displayPath, page?.processingStatus) {
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        displayPath,
+        page?.processingStatus,
+        useOriginalSource,
+        rotationOffset,
+        reloadTick
+    ) {
         value = withContext(dispatchers.io) {
             val path = displayPath ?: return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            val maxDim = max(bounds.outWidth, bounds.outHeight)
-            if (maxDim <= 0) return@withContext null
-            var sample = 1
-            while (maxDim / (sample * 2) >= 1280) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+            decodeExifUprightPreview(
+                path = path,
+                maxLongSide = 1280,
+                extraRotation = if (useOriginalSource) rotationOffset else 0
+            )?.asImageBitmap()
         }
     }
 
@@ -113,19 +133,39 @@ fun PageEditorScreen(
             TopAppBar(
                 title = {
                     val idx = (page?.pageIndex ?: 0) + 1
-                    Text(if (showOriginal) "Page $idx (Original)" else "Page $idx")
+                    val suffix = when {
+                        isCropping -> " (Adjust Crop)"
+                        showOriginal -> " (Original)"
+                        else -> ""
+                    }
+                    Text("Page $idx$suffix")
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = {
+                        if (isCropping) isCropping = false else onBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    if (activeTab == 0) {
+                    if (activeTab == 0 && !isCropping) {
+                        IconButton(onClick = {
+                            val currentQuad = PageQuad.deserializeNormalized(page?.cornersNormalized)
+                                ?: PageQuad(
+                                    topLeft = NormPoint(0.06f, 0.06f),
+                                    topRight = NormPoint(0.94f, 0.06f),
+                                    bottomRight = NormPoint(0.94f, 0.94f),
+                                    bottomLeft = NormPoint(0.06f, 0.94f)
+                                )
+                            editableQuad = currentQuad
+                            isCropping = true
+                        }) {
+                            Icon(Icons.Default.Crop, contentDescription = "Adjust 4-corner crop")
+                        }
                         IconButton(onClick = { showOriginal = !showOriginal }) {
                             Icon(Icons.Default.Compare, contentDescription = "Compare original and processed")
                         }
-                    } else {
+                    } else if (activeTab == 1) {
                         IconButton(onClick = {
                             if (ocrBlocks.isNotEmpty()) {
                                 clipboard.setText(AnnotatedString(ocrBlocks.joinToString("\n\n") { it.text }))
@@ -145,9 +185,11 @@ fun PageEditorScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(selectedTabIndex = activeTab) {
-                Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Image") })
-                Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("OCR Text (${ocrBlocks.size})") })
+            if (!isCropping) {
+                TabRow(selectedTabIndex = activeTab) {
+                    Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Image") })
+                    Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("OCR Text (${ocrBlocks.size})") })
+                }
             }
 
             if (activeTab == 0) {
@@ -158,7 +200,7 @@ fun PageEditorScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     val flags = page?.qualityFlags.orEmpty()
-                    if (flags.isNotEmpty()) {
+                    if (flags.isNotEmpty() && !isCropping) {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                             modifier = Modifier.fillMaxWidth()
@@ -178,95 +220,190 @@ fun PageEditorScreen(
                         }
                     }
 
+                    if (isCropping) {
+                        Text(
+                            text = "Drag the 4 corner handles to match the page edges, then tap Apply Crop.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (previewBitmap != null) {
+                        val bmp = previewBitmap
+                        if (bmp != null) {
                             Image(
-                                bitmap = previewBitmap!!,
+                                bitmap = bmp,
                                 contentDescription = "Page preview",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            if (isCropping && editableQuad != null) {
+                                DraggableCropOverlay(
+                                    quad = editableQuad!!,
+                                    imageWidth = bmp.width,
+                                    imageHeight = bmp.height,
+                                    onQuadChange = { editableQuad = it },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                         if (isBusy) CircularProgressIndicator()
                     }
 
                     val activeProfile = page?.enhancementProfile ?: EnhancementProfile.ORIGINAL_COLOR
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(EnhancementProfile.entries) { profile ->
-                            FilterChip(
-                                selected = activeProfile == profile && !showOriginal,
+
+                    if (isCropping) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { editableQuad = PageQuad.fullFrame() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text("Full Page")
+                            }
+                            Button(
                                 onClick = {
-                                    if (isBusy) return@FilterChip
-                                    showOriginal = false
+                                    val targetQuad = editableQuad ?: return@Button
+                                    val curPage = page ?: return@Button
+                                    if (isBusy) return@Button
                                     scope.launch {
                                         isBusy = true
                                         try {
-                                            pipeline.processPage(pageId, profile = profile, extraRotationDegrees = rotationOffset)
+                                            repository.updatePage(
+                                                curPage.copy(cornersNormalized = targetQuad.serializeNormalized())
+                                            )
+                                            pipeline.processPage(
+                                                pageId = pageId,
+                                                profile = activeProfile,
+                                                extraRotationDegrees = rotationOffset,
+                                                conservativeMargin = 0f
+                                            )
+                                            isCropping = false
+                                            showOriginal = false
+                                            reloadTick++
+                                            snackbarHost.showSnackbar("Crop updated.")
                                         } catch (e: Exception) {
-                                            snackbarHost.showSnackbar(e.message ?: "Enhancement failed.")
+                                            snackbarHost.showSnackbar(e.message ?: "Failed to apply crop.")
                                         } finally {
                                             isBusy = false
                                         }
                                     }
                                 },
-                                label = { Text(profileLabel(profile)) }
-                            )
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Apply Crop")
+                            }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                if (isBusy) return@OutlinedButton
-                                rotationOffset = (rotationOffset + 90) % 360
-                                scope.launch {
-                                    isBusy = true
-                                    try {
-                                        pipeline.processPage(pageId, profile = activeProfile, extraRotationDegrees = rotationOffset)
-                                    } finally {
-                                        isBusy = false
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Rotate 90°")
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                if (isBusy) return@OutlinedButton
-                                rotationOffset = 0
-                                scope.launch {
-                                    isBusy = true
-                                    try {
-                                        pipeline.resetToOriginal(pageId)
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(EnhancementProfile.entries) { profile ->
+                                FilterChip(
+                                    selected = activeProfile == profile && !showOriginal,
+                                    onClick = {
+                                        if (isBusy) return@FilterChip
                                         showOriginal = false
-                                        snackbarHost.showSnackbar("Reset to untouched original.")
-                                    } finally {
-                                        isBusy = false
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                        scope.launch {
+                                            isBusy = true
+                                            try {
+                                                pipeline.processPage(pageId, profile = profile, extraRotationDegrees = rotationOffset)
+                                                reloadTick++
+                                            } catch (e: Exception) {
+                                                snackbarHost.showSnackbar(e.message ?: "Enhancement failed.")
+                                            } finally {
+                                                isBusy = false
+                                            }
+                                        }
+                                    },
+                                    label = { Text(profileLabel(profile)) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.RestartAlt, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reset Original")
+                            OutlinedButton(
+                                onClick = {
+                                    val currentQuad = PageQuad.deserializeNormalized(page?.cornersNormalized)
+                                        ?: PageQuad(
+                                            topLeft = NormPoint(0.06f, 0.06f),
+                                            topRight = NormPoint(0.94f, 0.06f),
+                                            bottomRight = NormPoint(0.94f, 0.94f),
+                                            bottomLeft = NormPoint(0.06f, 0.94f)
+                                        )
+                                    editableQuad = currentQuad
+                                    isCropping = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Crop, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Crop")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (isBusy) return@OutlinedButton
+                                    rotationOffset = (rotationOffset + 90) % 360
+                                    scope.launch {
+                                        isBusy = true
+                                        try {
+                                            pipeline.processPage(pageId, profile = activeProfile, extraRotationDegrees = rotationOffset)
+                                            reloadTick++
+                                        } finally {
+                                            isBusy = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rotate")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (isBusy) return@OutlinedButton
+                                    rotationOffset = 0
+                                    scope.launch {
+                                        isBusy = true
+                                        try {
+                                            pipeline.resetToOriginal(pageId)
+                                            showOriginal = false
+                                            reloadTick++
+                                            snackbarHost.showSnackbar("Reset to untouched original.")
+                                        } finally {
+                                            isBusy = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Default.RestartAlt, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset")
+                            }
                         }
                     }
                 }
@@ -352,6 +489,140 @@ fun PageEditorScreen(
             }
         }
     }
+}
+
+@Composable
+private fun DraggableCropOverlay(
+    quad: PageQuad,
+    imageWidth: Int,
+    imageHeight: Int,
+    onQuadChange: (PageQuad) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var activeCornerIndex by remember { mutableIntStateOf(-1) }
+    var currentQuad by remember(quad) { mutableStateOf(quad) }
+
+    Canvas(
+        modifier = modifier.pointerInput(imageWidth, imageHeight) {
+            detectDragGestures(
+                onDragStart = { startOffset ->
+                    val rect = computeFitRect(size.width.toFloat(), size.height.toFloat(), imageWidth, imageHeight)
+                    val pts = currentQuad.points().map { pt ->
+                        Offset(rect.left + pt.x * rect.width, rect.top + pt.y * rect.height)
+                    }
+                    var bestIdx = -1
+                    var bestDist = Float.MAX_VALUE
+                    pts.forEachIndexed { idx, p ->
+                        val d = hypot(p.x - startOffset.x, p.y - startOffset.y)
+                        if (d < bestDist) {
+                            bestDist = d
+                            bestIdx = idx
+                        }
+                    }
+                    activeCornerIndex = if (bestDist <= 140f) bestIdx else -1
+                },
+                onDragEnd = { activeCornerIndex = -1 },
+                onDragCancel = { activeCornerIndex = -1 },
+                onDrag = { change, dragAmount ->
+                    val idx = activeCornerIndex
+                    if (idx < 0) return@detectDragGestures
+                    change.consume()
+                    val rect = computeFitRect(size.width.toFloat(), size.height.toFloat(), imageWidth, imageHeight)
+                    if (rect.width <= 1f || rect.height <= 1f) return@detectDragGestures
+
+                    val dx = dragAmount.x / rect.width
+                    val dy = dragAmount.y / rect.height
+                    val pts = currentQuad.points().toMutableList()
+                    val old = pts[idx]
+                    pts[idx] = NormPoint(
+                        x = (old.x + dx).coerceIn(0f, 1f),
+                        y = (old.y + dy).coerceIn(0f, 1f)
+                    )
+                    val candidate = PageQuad(pts[0], pts[1], pts[2], pts[3])
+                    if (candidate.isConvex() && candidate.areaRatio() >= 0.04f) {
+                        currentQuad = candidate
+                        onQuadChange(candidate)
+                    }
+                }
+            )
+        }
+    ) {
+        val rect = computeFitRect(size.width, size.height, imageWidth, imageHeight)
+        val tl = Offset(rect.left + quad.topLeft.x * rect.width, rect.top + quad.topLeft.y * rect.height)
+        val tr = Offset(rect.left + quad.topRight.x * rect.width, rect.top + quad.topRight.y * rect.height)
+        val br = Offset(rect.left + quad.bottomRight.x * rect.width, rect.top + quad.bottomRight.y * rect.height)
+        val bl = Offset(rect.left + quad.bottomLeft.x * rect.width, rect.top + quad.bottomLeft.y * rect.height)
+
+        val accent = Color(0xFF10B981)
+        val path = Path().apply {
+            moveTo(tl.x, tl.y)
+            lineTo(tr.x, tr.y)
+            lineTo(br.x, br.y)
+            lineTo(bl.x, bl.y)
+            close()
+        }
+        drawPath(path, color = accent.copy(alpha = 0.18f))
+        drawPath(path, color = accent, style = Stroke(width = 3.dp.toPx()))
+
+        listOf(tl, tr, br, bl).forEachIndexed { idx, pt ->
+            val radius = if (idx == activeCornerIndex) 16.dp.toPx() else 12.dp.toPx()
+            drawCircle(color = accent, radius = radius, center = pt)
+            drawCircle(color = Color.White, radius = radius, center = pt, style = Stroke(width = 3.dp.toPx()))
+        }
+    }
+}
+
+private data class FitRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+private fun computeFitRect(viewW: Float, viewH: Float, imgW: Int, imgH: Int): FitRect {
+    if (viewW <= 0f || viewH <= 0f || imgW <= 0 || imgH <= 0) {
+        return FitRect(0f, 0f, viewW, viewH)
+    }
+    val imgAspect = imgW.toFloat() / imgH.toFloat()
+    val viewAspect = viewW / viewH
+    val drawW: Float
+    val drawH: Float
+    if (viewAspect > imgAspect) {
+        drawH = viewH
+        drawW = drawH * imgAspect
+    } else {
+        drawW = viewW
+        drawH = drawW / imgAspect
+    }
+    return FitRect(
+        left = (viewW - drawW) * 0.5f,
+        top = (viewH - drawH) * 0.5f,
+        width = drawW,
+        height = drawH
+    )
+}
+
+private fun decodeExifUprightPreview(path: String, maxLongSide: Int, extraRotation: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val maxDim = max(bounds.outWidth, bounds.outHeight)
+    if (maxDim <= 0) return null
+    var sample = 1
+    while (maxDim / (sample * 2) >= maxLongSide) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+
+    val exifDeg = runCatching {
+        when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    }.getOrDefault(0)
+
+    val totalRot = ((exifDeg + extraRotation) % 360 + 360) % 360
+    if (totalRot == 0) return raw
+
+    val matrix = Matrix().apply { postRotate(totalRot.toFloat()) }
+    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+    if (rotated !== raw) raw.recycle()
+    return rotated
 }
 
 private fun profileLabel(profile: EnhancementProfile): String = when (profile) {

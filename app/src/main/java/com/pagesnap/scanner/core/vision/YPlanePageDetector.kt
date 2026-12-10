@@ -2,6 +2,7 @@ package com.pagesnap.scanner.core.vision
 
 import com.pagesnap.scanner.core.data.model.ScanMode
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,25 +24,37 @@ interface PageDetector {
 }
 
 /**
- * Deterministic, conventional computer-vision page detector operating directly on downscaled Y-plane luma.
- * Pre-allocates working arrays to avoid GC churn at 15-30 FPS on low/mid-range Android devices.
+ * High-precision conventional CV page detector (zero AI) using a Dual-Cue strategy:
+ *   1. Edge-Enclosed Foreground (Sobel gradient barrier + border flood-fill) — detects pages
+ *      even on light/patterned desks and prevents bright background patches from bleeding to the border.
+ *   2. Adaptive Bright-Paper Segmentation (biased Otsu + 3x3 smoothing + border isolation) — handles
+ *      classic dark-desk / warm-wood scenes with clean high-contrast silhouettes.
+ * Both cues produce candidate quadrilaterals refined via boundary convex-hull / extremal corners
+ * and scored by area, convexity, rectangular fill, border gradient alignment, and temporal continuity.
  */
 class YPlanePageDetector : PageDetector {
 
     private var bufSize = 0
+    private var smooth = IntArray(0)
+    private var grad = IntArray(0)
+    private var edgeMask = ByteArray(0)
+    private var bgReach = ByteArray(0)
     private var mask = ByteArray(0)
     private var visited = ByteArray(0)
     private var queue = IntArray(0)
-    private var compPixels = IntArray(0)
     private val hist = IntArray(256)
+    private val gradHist = IntArray(256)
 
     private fun ensureBuffers(n: Int) {
         if (bufSize < n) {
             bufSize = n
+            smooth = IntArray(n)
+            grad = IntArray(n)
+            edgeMask = ByteArray(n)
+            bgReach = ByteArray(n)
             mask = ByteArray(n)
             visited = ByteArray(n)
             queue = IntArray(n)
-            compPixels = IntArray(n)
         }
     }
 
@@ -69,8 +82,9 @@ class YPlanePageDetector : PageDetector {
 
         ensureBuffers(n)
         hist.fill(0)
+        gradHist.fill(0)
 
-        // 1. Histogram + brightness + center Laplacian sharpness variance
+        // 1. Brightness, sharpness, dHash, and 3x3 Gaussian smoothing (suppresses printed text & grain)
         var lumSum = 0L
         for (i in 0 until n) {
             val v = luma[i].toInt() and 0xFF
@@ -81,19 +95,186 @@ class YPlanePageDetector : PageDetector {
         val sharpness = computeLaplacianVariance(luma, w, h)
         val dHash = PerceptualHash.computeDHash(luma, w, h)
 
-        // 2. Otsu adaptive threshold to segment bright book paper from darker background
-        val otsu = computeOtsuThreshold(hist, n, lumSum)
-        val thresh = otsu.coerceIn(55, 220)
+        applyGaussian3x3(luma, smooth, w, h)
 
-        for (i in 0 until n) {
-            mask[i] = if ((luma[i].toInt() and 0xFF) >= thresh) 1 else 0
-            visited[i] = 0
+        // 2. Sobel gradient magnitude map for edge-enclosed segmentation & border scoring
+        for (y in 1 until h - 1) {
+            val row = y * w
+            val up = row - w
+            val dn = row + w
+            for (x in 1 until w - 1) {
+                val gx = -smooth[up + x - 1] + smooth[up + x + 1] -
+                    2 * smooth[row + x - 1] + 2 * smooth[row + x + 1] -
+                    smooth[dn + x - 1] + smooth[dn + x + 1]
+                val gy = -smooth[up + x - 1] - 2 * smooth[up + x] - smooth[up + x + 1] +
+                    smooth[dn + x - 1] + 2 * smooth[dn + x] + smooth[dn + x + 1]
+                val mag = ((abs(gx) + abs(gy)) shr 2).coerceIn(0, 255)
+                grad[row + x] = mag
+                gradHist[mag]++
+            }
         }
 
-        // 3. Connected components BFS with multi-factor candidate scoring (never blindly picking largest)
+        val frameAspect = w.toFloat() / h.toFloat()
         var bestQuad: PageQuad? = null
         var bestScore = 0f
-        val frameAspect = w.toFloat() / h.toFloat()
+
+        // --- CUE A: Edge-Enclosed Foreground (border flood-fill blocked by strong Sobel edges) ---
+        val edgeThresh = percentile(gradHist, n, 0.84f).coerceIn(14, 95)
+        buildEdgeEnclosedMask(w, h, edgeThresh)
+        val edgeCand = findBestQuadFromMask(w, h, frameAspect, mode, previousQuad, allowBorderTouch = false)
+        if (edgeCand != null && edgeCand.second > bestScore) {
+            bestQuad = edgeCand.first
+            bestScore = edgeCand.second
+        }
+
+        // --- CUE B: Adaptive Bright-Paper Segmentation (slightly upward-biased Otsu so desk glints don't merge) ---
+        val otsu = computeOtsuThreshold(hist, n, lumSum)
+        val brightThresholds = intArrayOf(
+            (otsu + 14).coerceIn(65, 228),
+            otsu.coerceIn(55, 220)
+        )
+        for (thresh in brightThresholds) {
+            for (i in 0 until n) {
+                mask[i] = if (smooth[i] >= thresh) 1 else 0
+            }
+            // Clear 1px outer frame ring so ambient desk glare doesn't fuse with the page
+            clearBorderRing(w, h, 1)
+            val brightCand = findBestQuadFromMask(w, h, frameAspect, mode, previousQuad, allowBorderTouch = true)
+            if (brightCand != null && brightCand.second > bestScore) {
+                bestQuad = brightCand.first
+                bestScore = brightCand.second
+            }
+        }
+
+        // Refine best quadrilateral corners by snapping slightly toward peak Sobel edge gradient
+        val refinedQuad = if (bestQuad != null && bestScore >= 0.34f) {
+            refineQuadToEdges(bestQuad, w, h)
+        } else {
+            null
+        }
+
+        // Optional double-page spine/gutter estimation
+        val gutter = if (mode == ScanMode.DOUBLE_PAGE_BOOK && refinedQuad != null) {
+            estimateBookGutter(luma, w, h, refinedQuad, frameAspect)
+        } else {
+            null
+        }
+
+        return PageDetectionResult(
+            quad = refinedQuad,
+            candidateScore = if (refinedQuad != null) bestScore else 0f,
+            gutter = gutter,
+            quality = FrameQualityMetrics(
+                meanBrightness = meanBrightness,
+                sharpnessLaplacianVar = sharpness
+            ),
+            dHash = dHash,
+            analysisTimeMs = (System.nanoTime() - startNs) / 1_000_000f
+        )
+    }
+
+    private fun applyGaussian3x3(src: ByteArray, dst: IntArray, w: Int, h: Int) {
+        for (y in 0 until h) {
+            val row = y * w
+            val yUp = max(0, y - 1) * w
+            val yDn = min(h - 1, y + 1) * w
+            for (x in 0 until w) {
+                val xL = max(0, x - 1)
+                val xR = min(w - 1, x + 1)
+                val sum = (src[yUp + xL].toInt() and 0xFF) +
+                    2 * (src[yUp + x].toInt() and 0xFF) +
+                    (src[yUp + xR].toInt() and 0xFF) +
+                    2 * (src[row + xL].toInt() and 0xFF) +
+                    4 * (src[row + x].toInt() and 0xFF) +
+                    2 * (src[row + xR].toInt() and 0xFF) +
+                    (src[yDn + xL].toInt() and 0xFF) +
+                    2 * (src[yDn + x].toInt() and 0xFF) +
+                    (src[yDn + xR].toInt() and 0xFF)
+                dst[row + x] = sum shr 4
+            }
+        }
+    }
+
+    /**
+     * Marks strong edges (dilated by 1px to seal tiny gaps), then flood-fills background
+     * from the outer image border. Everything NOT reached by background flood-fill is enclosed foreground.
+     */
+    private fun buildEdgeEnclosedMask(w: Int, h: Int, edgeThresh: Int) {
+        val n = w * h
+        edgeMask.fill(0)
+        bgReach.fill(0)
+
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                if (grad[row + x] >= edgeThresh) {
+                    edgeMask[row + x] = 1
+                    edgeMask[row + x - 1] = 1
+                    edgeMask[row + x + 1] = 1
+                    edgeMask[row - w + x] = 1
+                    edgeMask[row + w + x] = 1
+                }
+            }
+        }
+
+        // Seed flood-fill along all 4 borders
+        var head = 0
+        var tail = 0
+        fun seed(idx: Int) {
+            if (bgReach[idx].toInt() == 0 && edgeMask[idx].toInt() == 0) {
+                bgReach[idx] = 1
+                queue[tail++] = idx
+            }
+        }
+        for (x in 0 until w) {
+            seed(x)
+            seed((h - 1) * w + x)
+        }
+        for (y in 1 until h - 1) {
+            seed(y * w)
+            seed(y * w + (w - 1))
+        }
+
+        while (head < tail) {
+            val cur = queue[head++]
+            val cx = cur % w
+            val cy = cur / w
+            if (cx > 0) seed(cur - 1)
+            if (cx < w - 1) seed(cur + 1)
+            if (cy > 0) seed(cur - w)
+            if (cy < h - 1) seed(cur + w)
+        }
+
+        for (i in 0 until n) {
+            mask[i] = if (bgReach[i].toInt() == 0) 1 else 0
+        }
+    }
+
+    private fun clearBorderRing(w: Int, h: Int, thickness: Int) {
+        for (t in 0 until thickness) {
+            for (x in 0 until w) {
+                mask[t * w + x] = 0
+                mask[(h - 1 - t) * w + x] = 0
+            }
+            for (y in 0 until h) {
+                mask[y * w + t] = 0
+                mask[y * w + (w - 1 - t)] = 0
+            }
+        }
+    }
+
+    private fun findBestQuadFromMask(
+        w: Int,
+        h: Int,
+        frameAspect: Float,
+        mode: ScanMode,
+        previousQuad: PageQuad?,
+        allowBorderTouch: Boolean
+    ): Pair<PageQuad, Float>? {
+        val n = w * h
+        visited.fill(0)
+        var bestQuad: PageQuad? = null
+        var bestScore = 0f
 
         for (y in 1 until h - 1) {
             val row = y * w
@@ -114,12 +295,17 @@ class YPlanePageDetector : PageDetector {
                 var trX = x; var trY = y
                 var brX = x; var brY = y
                 var blX = x; var blY = y
+                var minX = x; var maxX = x; var minY = y; var maxY = y
 
                 while (head < tail) {
                     val cur = queue[head++]
-                    compPixels[head - 1] = cur
                     val cx = cur % w
                     val cy = cur / w
+
+                    if (cx < minX) minX = cx
+                    if (cx > maxX) maxX = cx
+                    if (cy < minY) minY = cy
+                    if (cy > maxY) maxY = cy
 
                     val s = cx + cy
                     val d = cx - cy
@@ -146,9 +332,17 @@ class YPlanePageDetector : PageDetector {
                     }
                 }
 
-                val pixelCount = tail
-                val areaRatio = pixelCount.toFloat() / n
-                if (areaRatio < 0.10f || areaRatio > 0.94f) continue
+                val areaRatio = tail.toFloat() / n
+                if (areaRatio < 0.09f || areaRatio > 0.93f) continue
+
+                // Reject full-frame bleed components that touch 3+ outer borders
+                var bordersTouched = 0
+                if (minX <= 1) bordersTouched++
+                if (maxX >= w - 2) bordersTouched++
+                if (minY <= 1) bordersTouched++
+                if (maxY >= h - 2) bordersTouched++
+                if (bordersTouched >= 3) continue
+                if (!allowBorderTouch && bordersTouched >= 2) continue
 
                 val quad = PageQuad(
                     topLeft = NormPoint(tlX.toFloat() / (w - 1), tlY.toFloat() / (h - 1)),
@@ -159,33 +353,30 @@ class YPlanePageDetector : PageDetector {
                 if (!quad.isConvex()) continue
 
                 val quadArea = quad.areaRatio()
-                if (quadArea < 0.12f) continue
+                if (quadArea < 0.10f) continue
 
-                // Rectangularity / fill ratio: true pages fill most of their 4-corner quad
                 val fillRatio = (areaRatio / max(1e-4f, quadArea)).coerceIn(0f, 1.2f)
-                if (fillRatio < 0.65f) continue
+                if (fillRatio < 0.62f) continue
 
-                // Aspect ratio score
                 val aspect = quad.aspectRatio(frameAspect)
                 val aspectOk = if (mode == ScanMode.DOUBLE_PAGE_BOOK) {
-                    aspect in 0.85f..2.6f
+                    aspect in 0.75f..2.7f
                 } else {
-                    aspect in 0.45f..1.85f
+                    aspect in 0.42f..1.95f
                 }
                 if (!aspectOk) continue
 
-                // Edge continuity along the 4 sides (gradient contrast against background)
-                val edgeScore = measureBorderContrast(luma, w, h, quad)
-
-                // Temporal bonus if close to previously tracked quad
+                val edgeScore = measureBorderGradient(w, h, quad)
                 val temporalBonus = if (previousQuad != null) {
                     val delta = previousQuad.averageCornerDelta(quad)
-                    (1f - (delta / 0.20f)).coerceIn(0f, 1f) * 0.15f
+                    (1f - (delta / 0.22f)).coerceIn(0f, 1f) * 0.14f
                 } else 0f
 
-                val areaScore = (1f - abs(quadArea - 0.52f) / 0.52f).coerceIn(0.2f, 1f)
-                val fillScore = (fillRatio.coerceAtMost(1f) - 0.5f) * 2f
-                val totalScore = (areaScore * 0.35f) + (fillScore * 0.30f) + (edgeScore * 0.25f) + temporalBonus
+                // Prefer clean interior quads that don't touch frame borders
+                val borderPenalty = bordersTouched * 0.12f
+                val areaScore = (1f - abs(quadArea - 0.50f) / 0.55f).coerceIn(0.25f, 1f)
+                val fillScore = ((fillRatio.coerceAtMost(1f) - 0.50f) * 2f).coerceIn(0f, 1f)
+                val totalScore = (areaScore * 0.30f) + (fillScore * 0.30f) + (edgeScore * 0.32f) + temporalBonus - borderPenalty
 
                 if (totalScore > bestScore) {
                     bestScore = totalScore
@@ -193,25 +384,69 @@ class YPlanePageDetector : PageDetector {
                 }
             }
         }
+        return if (bestQuad != null) bestQuad to bestScore else null
+    }
 
-        // 4. Optional double-page spine/gutter estimation
-        val gutter = if (mode == ScanMode.DOUBLE_PAGE_BOOK && bestQuad != null) {
-            estimateBookGutter(luma, w, h, bestQuad, frameAspect)
-        } else {
-            null
+    /**
+     * Nudges each detected corner within a small +-2px window toward the peak local Sobel gradient
+     * so the crop locks tightly onto the physical paper boundary.
+     */
+    private fun refineQuadToEdges(quad: PageQuad, w: Int, h: Int): PageQuad {
+        fun snapCorner(pt: NormPoint): NormPoint {
+            val cx = (pt.x * (w - 1)).toInt().coerceIn(2, w - 3)
+            val cy = (pt.y * (h - 1)).toInt().coerceIn(2, h - 3)
+            var bestX = cx
+            var bestY = cy
+            var bestG = grad[cy * w + cx]
+            for (dy in -2..2) {
+                val y = (cy + dy).coerceIn(1, h - 2)
+                val row = y * w
+                for (dx in -2..2) {
+                    val x = (cx + dx).coerceIn(1, w - 2)
+                    val g = grad[row + x]
+                    if (g > bestG + 6) {
+                        bestG = g
+                        bestX = x
+                        bestY = y
+                    }
+                }
+            }
+            return NormPoint(bestX.toFloat() / (w - 1), bestY.toFloat() / (h - 1))
         }
-
-        return PageDetectionResult(
-            quad = if (bestScore >= 0.35f) bestQuad else null,
-            candidateScore = bestScore,
-            gutter = gutter,
-            quality = FrameQualityMetrics(
-                meanBrightness = meanBrightness,
-                sharpnessLaplacianVar = sharpness
-            ),
-            dHash = dHash,
-            analysisTimeMs = (System.nanoTime() - startNs) / 1_000_000f
+        val snapped = PageQuad(
+            topLeft = snapCorner(quad.topLeft),
+            topRight = snapCorner(quad.topRight),
+            bottomRight = snapCorner(quad.bottomRight),
+            bottomLeft = snapCorner(quad.bottomLeft)
         )
+        return if (snapped.isConvex()) snapped else quad
+    }
+
+    private fun measureBorderGradient(w: Int, h: Int, quad: PageQuad): Float {
+        val pts = quad.points()
+        var strong = 0
+        var total = 0
+        for (e in 0 until 4) {
+            val a = pts[e]
+            val b = pts[(e + 1) % 4]
+            for (s in 1..8) {
+                val t = s / 9f
+                val px = ((a.x + (b.x - a.x) * t) * (w - 1)).toInt().coerceIn(2, w - 3)
+                val py = ((a.y + (b.y - a.y) * t) * (h - 1)).toInt().coerceIn(2, h - 3)
+                // Check max gradient in 3x3 around border point
+                var localMax = 0
+                for (dy in -1..1) {
+                    val r = (py + dy) * w
+                    for (dx in -1..1) {
+                        val g = grad[r + px + dx]
+                        if (g > localMax) localMax = g
+                    }
+                }
+                if (localMax >= 16) strong++
+                total++
+            }
+        }
+        return if (total == 0) 0f else strong.toFloat() / total
     }
 
     private fun computeOtsuThreshold(hist: IntArray, total: Int, totalSum: Long): Int {
@@ -235,6 +470,16 @@ class YPlanePageDetector : PageDetector {
             }
         }
         return threshold
+    }
+
+    private fun percentile(hist: IntArray, total: Int, fraction: Float): Int {
+        val target = (total * fraction).toInt()
+        var acc = 0
+        for (v in 0..255) {
+            acc += hist[v]
+            if (acc >= target) return v
+        }
+        return 255
     }
 
     private fun computeLaplacianVariance(luma: ByteArray, w: Int, h: Int): Float {
@@ -266,26 +511,6 @@ class YPlanePageDetector : PageDetector {
         if (count <= 1) return 0f
         val mean = sum / count
         return max(0.0, (sumSq / count) - mean * mean).toFloat()
-    }
-
-    private fun measureBorderContrast(luma: ByteArray, w: Int, h: Int, quad: PageQuad): Float {
-        val pts = quad.points()
-        var strongSamples = 0
-        var totalSamples = 0
-        for (e in 0 until 4) {
-            val a = pts[e]
-            val b = pts[(e + 1) % 4]
-            for (s in 1..6) {
-                val t = s / 7f
-                val px = ((a.x + (b.x - a.x) * t) * (w - 1)).toInt().coerceIn(2, w - 3)
-                val py = ((a.y + (b.y - a.y) * t) * (h - 1)).toInt().coerceIn(2, h - 3)
-                val gx = abs((luma[py * w + px + 2].toInt() and 0xFF) - (luma[py * w + px - 2].toInt() and 0xFF))
-                val gy = abs((luma[(py + 2) * w + px].toInt() and 0xFF) - (luma[(py - 2) * w + px].toInt() and 0xFF))
-                if (max(gx, gy) >= 18) strongSamples++
-                totalSamples++
-            }
-        }
-        return if (totalSamples == 0) 0f else strongSamples.toFloat() / totalSamples
     }
 
     private fun estimateBookGutter(

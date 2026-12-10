@@ -16,6 +16,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -66,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -128,6 +130,8 @@ fun CameraScannerScreen(
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var analysisMs by remember { mutableFloatStateOf(0f) }
+    var analysisFrameWidth by remember { mutableIntStateOf(3) }
+    var analysisFrameHeight by remember { mutableIntStateOf(4) }
 
     val scanModeRef = remember { AtomicReference(initialMode) }
     LaunchedEffect(scanMode) { scanModeRef.set(scanMode) }
@@ -284,15 +288,25 @@ fun CameraScannerScreen(
                 val cameraProvider = cameraProviderFuture.get()
                 providerRef = cameraProvider
 
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = pv.surfaceProvider
-                }
+                // Align Preview, ImageCapture, and ImageAnalysis to the exact same 4:3 FOV
+                val shared43Selector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(shared43Selector)
+                    .build()
+                    .also {
+                        it.surfaceProvider = pv.surfaceProvider
+                    }
 
                 val imageCapture = ImageCapture.Builder()
+                    .setResolutionSelector(shared43Selector)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .build()
 
-                val resolutionSelector = ResolutionSelector.Builder()
+                val analysisResolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             Size(640, 480),
@@ -302,7 +316,7 @@ fun CameraScannerScreen(
                     .build()
 
                 val imageAnalysis = ImageAnalysis.Builder()
-                    .setResolutionSelector(resolutionSelector)
+                    .setResolutionSelector(analysisResolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
@@ -316,7 +330,11 @@ fun CameraScannerScreen(
                         )
                         val now = System.currentTimeMillis()
                         val snap = controller.onFrameAnalyzed(det, now)
+                        val fw = yFrame.width
+                        val fh = yFrame.height
                         mainExecutor.execute {
+                            analysisFrameWidth = fw
+                            analysisFrameHeight = fh
                             analysisMs = det.analysisTimeMs
                             lastAnalyzedHash = det.dHash
                             uiSnapshot = snap
@@ -400,11 +418,11 @@ fun CameraScannerScreen(
                 }
             }
         } else {
-            // Live CameraX Preview
+            // Live CameraX Preview (FIT_CENTER guarantees the full 4:3 sensor FOV matches ImageAnalysis 1:1)
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        scaleType = PreviewView.ScaleType.FIT_CENTER
                         implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                         previewViewRef = this
                     }
@@ -424,10 +442,12 @@ fun CameraScannerScreen(
                     }
             )
 
-            // Real-Time Detected Page Quadrilateral + Gutter Overlay
+            // Real-Time Detected Page Quadrilateral + Gutter Overlay mapped to exact FIT_CENTER preview rect
             PageOutlineOverlay(
                 quad = uiSnapshot.smoothedQuad,
                 state = uiSnapshot.state,
+                frameWidth = analysisFrameWidth,
+                frameHeight = analysisFrameHeight,
                 showGutter = scanMode == ScanMode.DOUBLE_PAGE_BOOK && uiSnapshot.gutter?.isSafeToSplit == true,
                 gutterFraction = uiSnapshot.gutter?.xFraction ?: 0.5f,
                 modifier = Modifier.fillMaxSize()
@@ -681,18 +701,37 @@ private fun ModeChip(
 private fun PageOutlineOverlay(
     quad: PageQuad?,
     state: CaptureState,
+    frameWidth: Int,
+    frameHeight: Int,
     showGutter: Boolean,
     gutterFraction: Float,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
         if (quad == null) return@Canvas
-        val w = size.width
-        val h = size.height
-        val tl = Offset(quad.topLeft.x * w, quad.topLeft.y * h)
-        val tr = Offset(quad.topRight.x * w, quad.topRight.y * h)
-        val br = Offset(quad.bottomRight.x * w, quad.bottomRight.y * h)
-        val bl = Offset(quad.bottomLeft.x * w, quad.bottomLeft.y * h)
+        val viewW = size.width
+        val viewH = size.height
+        if (viewW <= 0f || viewH <= 0f) return@Canvas
+
+        // Match PreviewView.ScaleType.FIT_CENTER exactly
+        val frameAspect = frameWidth.coerceAtLeast(1).toFloat() / frameHeight.coerceAtLeast(1).toFloat()
+        val viewAspect = viewW / viewH
+        val drawW: Float
+        val drawH: Float
+        if (viewAspect > frameAspect) {
+            drawH = viewH
+            drawW = drawH * frameAspect
+        } else {
+            drawW = viewW
+            drawH = drawW / frameAspect
+        }
+        val offsetX = (viewW - drawW) * 0.5f
+        val offsetY = (viewH - drawH) * 0.5f
+
+        val tl = Offset(offsetX + quad.topLeft.x * drawW, offsetY + quad.topLeft.y * drawH)
+        val tr = Offset(offsetX + quad.topRight.x * drawW, offsetY + quad.topRight.y * drawH)
+        val br = Offset(offsetX + quad.bottomRight.x * drawW, offsetY + quad.bottomRight.y * drawH)
+        val bl = Offset(offsetX + quad.bottomLeft.x * drawW, offsetY + quad.bottomLeft.y * drawH)
 
         val strokeColor = when (state) {
             CaptureState.STABILIZING, CaptureState.READY -> Color(0xFF10B981)

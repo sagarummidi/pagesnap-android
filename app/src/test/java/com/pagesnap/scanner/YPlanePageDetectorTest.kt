@@ -64,6 +64,100 @@ class YPlanePageDetectorTest {
     }
 
     @Test
+    fun detectsWhitePageOnLightBeigeDeskWithoutFalseClipping() {
+        val w = 160
+        val h = 120
+        val buf = ByteArray(w * h) { 175.toByte() } // light beige desk
+        val left = 32
+        val right = 128
+        val top = 16
+        val bottom = 104
+
+        // Draw subtle dark book-edge shadow around the page border (realistic book thickness)
+        for (y in (top - 2)..(bottom + 2)) {
+            for (x in (left - 2)..(right + 2)) {
+                buf[y * w + x] = 65.toByte()
+            }
+        }
+        for (y in top..bottom) {
+            for (x in left..right) {
+                var v = 232
+                if (y % 6 == 0 && x in (left + 8)..(right - 8) && (x % 4 != 0)) {
+                    v = 55
+                }
+                buf[y * w + x] = v.toByte()
+            }
+        }
+
+        val detector = YPlanePageDetector()
+        val result = detector.detect(YFrame(w, h, buf), ScanMode.SINGLE_PAGE)
+        assertNotNull("Expected page on light desk to be detected", result.quad)
+        val q = result.quad!!
+        assertTrue(q.isConvex())
+        assertFalse("Fully visible page must not be flagged as clipped", q.isClipped(0.01f))
+        assertEqualsWithin(left.toFloat() / (w - 1), q.topLeft.x, 0.06f)
+        assertEqualsWithin(right.toFloat() / (w - 1), q.bottomRight.x, 0.06f)
+    }
+
+    @Test
+    fun doesNotBleedToFrameBorderWhenDeskHasBrightGlarePatch() {
+        val w = 160
+        val h = 120
+        val buf = ByteArray(w * h) { 50.toByte() }
+        // Bright glare touching top and left edges of the camera frame
+        for (y in 0..35) {
+            for (x in 0..40) {
+                buf[y * w + x] = 240.toByte()
+            }
+        }
+        // Actual page cleanly inside frame
+        val left = 45
+        val right = 132
+        val top = 20
+        val bottom = 104
+        for (y in top..bottom) {
+            for (x in left..right) {
+                var v = 230
+                if (y % 7 == 0 && x in (left + 6)..(right - 6) && x % 3 != 0) v = 40
+                buf[y * w + x] = v.toByte()
+            }
+        }
+
+        val detector = YPlanePageDetector()
+        val result = detector.detect(YFrame(w, h, buf), ScanMode.SINGLE_PAGE)
+        assertNotNull("Expected interior page to be detected despite desk glare", result.quad)
+        val q = result.quad!!
+        assertFalse("Page must not be flagged as clipped due to desk glare", q.isClipped(0.01f))
+        assertEqualsWithin(left.toFloat() / (w - 1), q.topLeft.x, 0.06f)
+        assertEqualsWithin(right.toFloat() / (w - 1), q.bottomRight.x, 0.06f)
+    }
+
+    @Test
+    fun detectsTiltedTrapezoidalPage() {
+        val w = 160
+        val h = 120
+        val buf = ByteArray(w * h) { 30.toByte() }
+        // Perspective trapezoid: narrower at top, wider at bottom
+        for (y in 18..102) {
+            val t = (y - 18f) / (102f - 18f)
+            val lx = (44f - 16f * t).toInt()
+            val rx = (116f + 16f * t).toInt()
+            for (x in lx..rx) {
+                var v = 228
+                if (y % 6 == 0 && x in (lx + 6)..(rx - 6) && x % 4 != 0) v = 45
+                buf[y * w + x] = v.toByte()
+            }
+        }
+
+        val detector = YPlanePageDetector()
+        val result = detector.detect(YFrame(w, h, buf), ScanMode.SINGLE_PAGE)
+        assertNotNull("Expected trapezoidal page to be detected", result.quad)
+        val q = result.quad!!
+        assertTrue(q.isConvex())
+        assertTrue("Expected top edge narrower than bottom edge", (q.topRight.x - q.topLeft.x) < (q.bottomRight.x - q.bottomLeft.x))
+    }
+
+    @Test
     fun detectsDoublePageGutterWhenSpineShadowPresent_andFallsBackSafelyWhenAbsent() {
         val detector = YPlanePageDetector()
         val spreadWithSpine = makeSyntheticPageFrame(
