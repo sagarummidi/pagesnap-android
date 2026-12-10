@@ -24,12 +24,14 @@ enum class CaptureState {
 
 data class CaptureConfig(
     val autoCaptureEnabled: Boolean = true,
-    val stabilityWindowMs: Long = 650L,
-    val cooldownMs: Long = 1200L,
-    val maxCornerDelta: Float = 0.022f,
-    val minBrightness: Float = 38f,
+    val stabilityWindowMs: Long = 1000L,
+    val cooldownMs: Long = 1400L,
+    val maxCornerDelta: Float = 0.045f,
+    val maxStableFrameHamming: Int = 5,
+    val minBrightness: Float = 20f,
     val minSharpnessVar: Float = 12f,
-    val minPageTurnHamming: Int = 9,
+    val minPageTurnHamming: Int = 14,
+    val requiredPageTurnFrames: Int = 3,
     val clipEdgeMargin: Float = 0.004f
 )
 
@@ -44,8 +46,8 @@ data class CaptureUiSnapshot(
 )
 
 /**
- * Deterministic state machine controlling live page-capture readiness,
- * duplicate prevention (via dHash), and actionable user guidance.
+ * Deterministic, thread-safe state machine for direct 1-second hold-to-capture
+ * with zero nagging distance/framing blockers and strict anti-double-capture protection.
  */
 class CaptureController(
     private var config: CaptureConfig = CaptureConfig()
@@ -53,21 +55,28 @@ class CaptureController(
     private val smoother = QuadSmoother()
     private var state: CaptureState = CaptureState.SEARCHING
     private var lastSmoothedQuad: PageQuad? = null
+    private var lastFrameHash: Long? = null
     private var stableSinceMs: Long = 0L
+    private var jitterGraceUsed: Boolean = false
     private var cooldownUntilMs: Long = 0L
     private var lastCapturedHash: Long? = null
-    private var pagesAwayCount: Int = 0
+    private var consecutiveDifferentFrames: Int = 0
 
+    @Synchronized
     fun updateConfig(newConfig: CaptureConfig) {
         config = newConfig
     }
 
+    @Synchronized
     fun currentQuad(): PageQuad? = lastSmoothedQuad
 
+    @Synchronized
     fun onCameraError(): CaptureUiSnapshot {
         state = CaptureState.CAMERA_ERROR
         smoother.reset()
         lastSmoothedQuad = null
+        lastFrameHash = null
+        stableSinceMs = 0L
         return CaptureUiSnapshot(
             state = state,
             guidance = "Camera error — tap Retry or Import Image",
@@ -79,45 +88,34 @@ class CaptureController(
         )
     }
 
+    @Synchronized
     fun onCaptureStarted() {
         state = CaptureState.CAPTURING
         stableSinceMs = 0L
+        jitterGraceUsed = false
     }
 
+    @Synchronized
     fun onCaptureCompleted(capturedHash: Long?, nowMs: Long) {
-        state = CaptureState.CAPTURED
-        lastCapturedHash = capturedHash
+        state = CaptureState.WAITING_FOR_NEXT_PAGE
+        if (capturedHash != null) {
+            lastCapturedHash = capturedHash
+        }
         cooldownUntilMs = nowMs + config.cooldownMs
         stableSinceMs = 0L
-        pagesAwayCount = 0
+        jitterGraceUsed = false
+        consecutiveDifferentFrames = 0
     }
 
+    @Synchronized
     fun onCaptureFailed(nowMs: Long) {
         state = CaptureState.SEARCHING
-        cooldownUntilMs = nowMs + 400L
+        cooldownUntilMs = nowMs + 500L
         stableSinceMs = 0L
+        jitterGraceUsed = false
     }
 
-    private fun isTrulyClipped(quad: PageQuad?): Boolean {
-        if (quad == null) return false
-        val hardMargin = config.clipEdgeMargin.coerceAtMost(0.004f)
-        val hardHi = 1f - hardMargin
-        val softMargin = (config.clipEdgeMargin * 2f).coerceAtMost(0.008f)
-        val softHi = 1f - softMargin
-
-        var hardHits = 0
-        var softHits = 0
-        for (pt in quad.points()) {
-            if (pt.x <= hardMargin || pt.x >= hardHi || pt.y <= hardMargin || pt.y >= hardHi) {
-                hardHits++
-            }
-            if (pt.x <= softMargin || pt.x >= softHi || pt.y <= softMargin || pt.y >= softHi) {
-                softHits++
-            }
-        }
-        return hardHits >= 1 || softHits >= 2
-    }
-
+    @Synchronized
     fun onFrameAnalyzed(result: PageDetectionResult, nowMs: Long): CaptureUiSnapshot {
         if (state == CaptureState.CAPTURING) {
             return CaptureUiSnapshot(
@@ -132,30 +130,33 @@ class CaptureController(
         }
 
         val prevQuad = lastSmoothedQuad
+        val prevHash = lastFrameHash
         val smoothed = smoother.update(result.quad)
         lastSmoothedQuad = smoothed
+        lastFrameHash = result.dHash
 
         val flags = mutableSetOf<QualityFlag>()
         if (result.quality.meanBrightness < config.minBrightness) flags += QualityFlag.LOW_LIGHT
         if (result.quality.sharpnessLaplacianVar < config.minSharpnessVar) flags += QualityFlag.BLURRY
-        val isClipped = isTrulyClipped(result.quad) || isTrulyClipped(smoothed)
-        if (isClipped) flags += QualityFlag.CLIPPED
 
-        // Handle post-capture cooldown & page-turn wait so the same page is never captured twice
+        // 1. Post-capture cooldown & strict anti-double-capture gate.
+        // Requires cooldown elapsed AND multiple consecutive frames with a genuinely different scene.
         if (state == CaptureState.CAPTURED || state == CaptureState.WAITING_FOR_NEXT_PAGE) {
             state = CaptureState.WAITING_FOR_NEXT_PAGE
-            val pageLeft = smoothed == null
-            if (pageLeft) {
-                pagesAwayCount++
-            }
-            val hashChanged = lastCapturedHash != null &&
+            val diffEnough = lastCapturedHash == null ||
                 PerceptualHash.hammingDistance(lastCapturedHash!!, result.dHash) >= config.minPageTurnHamming
 
-            if (nowMs >= cooldownUntilMs && (pagesAwayCount >= 2 || hashChanged)) {
+            if (diffEnough) {
+                consecutiveDifferentFrames++
+            } else {
+                consecutiveDifferentFrames = 0
+            }
+
+            if (nowMs >= cooldownUntilMs && consecutiveDifferentFrames >= config.requiredPageTurnFrames) {
                 state = CaptureState.SEARCHING
-                lastCapturedHash = null
-                pagesAwayCount = 0
+                consecutiveDifferentFrames = 0
                 stableSinceMs = 0L
+                jitterGraceUsed = false
             } else {
                 return CaptureUiSnapshot(
                     state = CaptureState.WAITING_FOR_NEXT_PAGE,
@@ -169,13 +170,14 @@ class CaptureController(
             }
         }
 
-        // Check environmental & framing blockers
+        // 2. Only block on pitch-dark / covered lens (never nag about distance, clipping, or slight blur)
         if (result.quality.meanBrightness < config.minBrightness) {
             state = CaptureState.LOW_LIGHT
             stableSinceMs = 0L
+            jitterGraceUsed = false
             return CaptureUiSnapshot(
                 state = state,
-                guidance = "More light needed — turn on flash or move to brighter spot",
+                guidance = "Too dark — turn on flash or move to brighter light",
                 smoothedQuad = smoothed,
                 gutter = result.gutter,
                 stabilityProgress = 0f,
@@ -184,40 +186,16 @@ class CaptureController(
             )
         }
 
-        if (smoothed == null) {
-            state = CaptureState.SEARCHING
+        // 3. Even after unlocking, refuse to auto-capture the exact same page again
+        if (lastCapturedHash != null &&
+            PerceptualHash.hammingDistance(lastCapturedHash!!, result.dHash) < config.minPageTurnHamming
+        ) {
+            state = CaptureState.WAITING_FOR_NEXT_PAGE
             stableSinceMs = 0L
+            jitterGraceUsed = false
             return CaptureUiSnapshot(
                 state = state,
-                guidance = "Point camera at a book or document page",
-                smoothedQuad = null,
-                gutter = null,
-                stabilityProgress = 0f,
-                shouldTriggerAutoCapture = false,
-                qualityFlags = flags
-            )
-        }
-
-        if (isClipped) {
-            state = CaptureState.PAGE_CLIPPED
-            stableSinceMs = 0L
-            return CaptureUiSnapshot(
-                state = state,
-                guidance = "Page not fully visible — pull phone back slightly",
-                smoothedQuad = smoothed,
-                gutter = result.gutter,
-                stabilityProgress = 0f,
-                shouldTriggerAutoCapture = false,
-                qualityFlags = flags
-            )
-        }
-
-        if (result.quality.sharpnessLaplacianVar < config.minSharpnessVar) {
-            state = CaptureState.TOO_BLURRY
-            stableSinceMs = 0L
-            return CaptureUiSnapshot(
-                state = state,
-                guidance = "Image blurry — hold steady to focus",
+                guidance = "Already captured — move to next page",
                 smoothedQuad = smoothed,
                 gutter = result.gutter,
                 stabilityProgress = 0f,
@@ -227,11 +205,11 @@ class CaptureController(
         }
 
         if (!config.autoCaptureEnabled) {
-            state = CaptureState.PAGE_DETECTED
+            state = if (smoothed != null) CaptureState.PAGE_DETECTED else CaptureState.SEARCHING
             stableSinceMs = 0L
             return CaptureUiSnapshot(
                 state = state,
-                guidance = "Page detected — tap shutter to capture",
+                guidance = "Tap shutter to capture",
                 smoothedQuad = smoothed,
                 gutter = result.gutter,
                 stabilityProgress = 0f,
@@ -240,13 +218,15 @@ class CaptureController(
             )
         }
 
-        // Evaluate temporal stability
-        if (prevQuad == null) {
+        // 4. Direct 1-second hold-to-capture stability check.
+        // Works whether a page outline is detected OR the page fills the whole camera frame.
+        if (prevHash == null) {
             stableSinceMs = nowMs
+            jitterGraceUsed = false
             state = CaptureState.PAGE_DETECTED
             return CaptureUiSnapshot(
                 state = state,
-                guidance = "Page detected — hold steady",
+                guidance = "Hold steady (1s) to capture",
                 smoothedQuad = smoothed,
                 gutter = result.gutter,
                 stabilityProgress = 0f,
@@ -254,19 +234,32 @@ class CaptureController(
                 qualityFlags = flags
             )
         }
-        val moveDelta = prevQuad.averageCornerDelta(smoothed)
-        if (moveDelta <= config.maxCornerDelta) {
+
+        val visualDiff = PerceptualHash.hammingDistance(prevHash, result.dHash)
+        val quadMoveOk = if (prevQuad != null && smoothed != null) {
+            prevQuad.averageCornerDelta(smoothed) <= config.maxCornerDelta
+        } else {
+            true
+        }
+        val frameIsSteady = visualDiff <= config.maxStableFrameHamming && quadMoveOk
+
+        if (frameIsSteady) {
+            jitterGraceUsed = false
             if (stableSinceMs == 0L) {
                 stableSinceMs = nowMs
-                state = CaptureState.PAGE_DETECTED
             }
             val elapsed = nowMs - stableSinceMs
             val progress = (elapsed.toFloat() / config.stabilityWindowMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+
             return if (progress >= 1f) {
-                state = CaptureState.READY
+                // Immediately lock into CAPTURING synchronously so a second analysis frame
+                // cannot race and trigger a duplicate capture before takePicture() starts.
+                state = CaptureState.CAPTURING
+                stableSinceMs = 0L
+                jitterGraceUsed = false
                 CaptureUiSnapshot(
                     state = CaptureState.READY,
-                    guidance = "Ready — capturing...",
+                    guidance = "Capturing...",
                     smoothedQuad = smoothed,
                     gutter = result.gutter,
                     stabilityProgress = 1f,
@@ -285,12 +278,28 @@ class CaptureController(
                     qualityFlags = flags
                 )
             }
+        } else if (!jitterGraceUsed && stableSinceMs > 0L && visualDiff <= config.maxStableFrameHamming + 3) {
+            // 1-frame grace against micro hand tremor so the 1s hold feels smooth and responsive
+            jitterGraceUsed = true
+            val elapsed = nowMs - stableSinceMs
+            val progress = (elapsed.toFloat() / config.stabilityWindowMs.coerceAtLeast(1L)).coerceIn(0f, 0.95f)
+            state = CaptureState.STABILIZING
+            return CaptureUiSnapshot(
+                state = CaptureState.STABILIZING,
+                guidance = "Hold steady...",
+                smoothedQuad = smoothed,
+                gutter = result.gutter,
+                stabilityProgress = progress,
+                shouldTriggerAutoCapture = false,
+                qualityFlags = flags
+            )
         } else {
-            stableSinceMs = 0L
+            stableSinceMs = nowMs
+            jitterGraceUsed = false
             state = CaptureState.PAGE_DETECTED
             return CaptureUiSnapshot(
                 state = state,
-                guidance = "Page detected — hold steady",
+                guidance = "Hold steady (1s) to capture",
                 smoothedQuad = smoothed,
                 gutter = result.gutter,
                 stabilityProgress = 0f,

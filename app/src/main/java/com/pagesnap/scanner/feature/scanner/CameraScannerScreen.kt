@@ -106,6 +106,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
@@ -184,7 +185,7 @@ fun CameraScannerScreen(
         mutableStateOf(
             CaptureUiSnapshot(
                 state = CaptureState.SEARCHING,
-                guidance = "Point camera at a book or document page",
+                guidance = "Hold steady (1s) to capture",
                 smoothedQuad = null,
                 gutter = null,
                 stabilityProgress = 0f,
@@ -195,6 +196,7 @@ fun CameraScannerScreen(
     }
 
     var lastAnalyzedHash by remember { mutableStateOf<Long?>(null) }
+    val captureInFlight = remember { AtomicBoolean(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCaptureUseCase by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
@@ -216,12 +218,12 @@ fun CameraScannerScreen(
         }
     }
 
-    fun triggerFullResCapture(isAuto: Boolean) {
+    fun triggerFullResCapture(isAuto: Boolean, triggeredHash: Long? = null) {
         val capture = imageCaptureUseCase ?: return
-        if (uiSnapshot.state == CaptureState.CAPTURING) return
+        if (!captureInFlight.compareAndSet(false, true)) return
 
         val snapshotQuad = controller.currentQuad()
-        val snapshotHash = lastAnalyzedHash
+        val snapshotHash = triggeredHash ?: lastAnalyzedHash
         val snapshotFlags = uiSnapshot.qualityFlags
         val currentMode = scanModeRef.get()
         controller.onCaptureStarted()
@@ -249,10 +251,12 @@ fun CameraScannerScreen(
                             tmpFile.delete()
                             showShutterFlash = true
                             runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
+                            captureInFlight.set(false)
                             controller.onCaptureCompleted(snapshotHash, System.currentTimeMillis())
                             SafeLogger.info("CameraScanner", if (isAuto) "auto_captured" else "manual_captured")
                         } catch (e: Exception) {
                             tmpFile.delete()
+                            captureInFlight.set(false)
                             controller.onCaptureFailed(System.currentTimeMillis())
                             SafeLogger.error("CameraScanner", "capture_save_failed", ErrorCode.FILE_WRITE_FAILED, e)
                             snackbarHost.showSnackbar("Failed to save captured page.")
@@ -262,6 +266,7 @@ fun CameraScannerScreen(
 
                 override fun onError(exception: ImageCaptureException) {
                     tmpFile.delete()
+                    captureInFlight.set(false)
                     controller.onCaptureFailed(System.currentTimeMillis())
                     SafeLogger.error("CameraScanner", "image_capture_error", ErrorCode.UNKNOWN, exception)
                     scope.launch { snackbarHost.showSnackbar("Capture failed — please try again.") }
@@ -339,7 +344,7 @@ fun CameraScannerScreen(
                             lastAnalyzedHash = det.dHash
                             uiSnapshot = snap
                             if (snap.shouldTriggerAutoCapture) {
-                                triggerFullResCapture(isAuto = true)
+                                triggerFullResCapture(isAuto = true, triggeredHash = det.dHash)
                             }
                         }
                     } finally {
