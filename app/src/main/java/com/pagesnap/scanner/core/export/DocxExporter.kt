@@ -92,7 +92,8 @@ object DocxExporter {
 
                 val (imgW, imgH, jpgBytes) = decodeAndCompressJpeg(
                     file = srcFile,
-                    quality = options.jpegQuality.coerceIn(50, 96),
+                    maxLongSide = options.maxLongSidePx.coerceIn(640, 2400),
+                    quality = options.jpegQuality.coerceIn(35, 96),
                     extraRotation = if (usingOriginal) page.rotationDegrees else 0
                 )
                 zip.putNextEntry(ZipEntry("word/$mediaName"))
@@ -135,12 +136,26 @@ object DocxExporter {
         }
     }
 
-    private fun decodeAndCompressJpeg(file: File, quality: Int, extraRotation: Int): Triple<Int, Int, ByteArray> {
-        val bmp = ExifBitmapDecoder.decodeUprightBounded(
+    private fun decodeAndCompressJpeg(
+        file: File,
+        maxLongSide: Int,
+        quality: Int,
+        extraRotation: Int
+    ): Triple<Int, Int, ByteArray> {
+        val raw = ExifBitmapDecoder.decodeUprightBounded(
             file = file,
-            maxLongSide = 2048,
+            maxLongSide = maxLongSide,
             extraRotationDegrees = extraRotation
         ) ?: throw AppError.EmptyOrCorruptImage("Failed to decode bitmap for DOCX export.")
+        val longSide = max(raw.width, raw.height)
+        val bmp = if (longSide > maxLongSide) {
+            val ratio = maxLongSide.toFloat() / longSide.toFloat()
+            val nw = (raw.width * ratio).toInt().coerceAtLeast(1)
+            val nh = (raw.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(raw, nw, nh, true).also { if (it !== raw) raw.recycle() }
+        } else {
+            raw
+        }
         return try {
             val baos = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)

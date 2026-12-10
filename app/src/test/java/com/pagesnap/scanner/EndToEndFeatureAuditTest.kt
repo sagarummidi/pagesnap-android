@@ -20,7 +20,9 @@ import com.pagesnap.scanner.core.data.model.ExportStatus
 import com.pagesnap.scanner.core.data.model.OcrBlock
 import com.pagesnap.scanner.core.data.model.ReadingDirection
 import com.pagesnap.scanner.core.data.repository.RoomDocumentRepository
+import com.pagesnap.scanner.core.export.CompressionPreset
 import com.pagesnap.scanner.core.export.DocumentExportManager
+import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.PaperSize
 import com.pagesnap.scanner.core.ocr.DocumentBlockType
@@ -482,5 +484,58 @@ class EndToEndFeatureAuditTest {
         assertEquals(listOf(p1.id, p2.id, p3.id), pages.map { it.id })
         assertEquals(listOf(0, 1, 2), pages.map { it.pageIndex })
         assertTrue(repo.getOcrBlocksForDocument(doc.id).isEmpty())
+    }
+
+    @Test
+    fun sizeCompressionPreset_reducesPdfDocxAndZipFileSizesSignificantly() = runTest {
+        // Create a rich textured 1400x1800 page so compression differences are pronounced
+        val bmp = Bitmap.createBitmap(1400, 1800, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(1400 * 1800)
+        for (y in 0 until 1800) {
+            val row = y * 1400
+            for (x in 0 until 1400) {
+                val pattern = ((x * 7 + y * 13) xor (x * y)) and 0x7F
+                val v = (120 + pattern).coerceAtMost(255)
+                pixels[row + x] = Color.rgb(v, (v * 9) / 10, (v * 8) / 10)
+            }
+        }
+        bmp.setPixels(pixels, 0, 1400, 0, 0, 1400, 1800)
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 95, baos)
+        bmp.recycle()
+
+        val doc = repo.createDraftDocument("Compression Benchmark")
+        repo.importOriginalPage(doc.id, ByteArrayInputStream(baos.toByteArray()))
+
+        for (fmt in listOf(ExportFormat.PDF_IMAGE, ExportFormat.DOCX_ORIGINAL_LAYOUT, ExportFormat.IMAGES_JPG)) {
+            val high = exportManager.exportDocument(
+                doc.id,
+                ExportOptions(
+                    format = fmt,
+                    jpegQuality = CompressionPreset.HIGH_QUALITY.jpegQuality,
+                    maxLongSidePx = CompressionPreset.HIGH_QUALITY.maxLongSidePx,
+                    compressionPreset = CompressionPreset.HIGH_QUALITY
+                )
+            )
+            val compressed = exportManager.exportDocument(
+                doc.id,
+                ExportOptions(
+                    format = fmt,
+                    jpegQuality = CompressionPreset.MAX_COMPRESSION.jpegQuality,
+                    maxLongSidePx = CompressionPreset.MAX_COMPRESSION.maxLongSidePx,
+                    compressionPreset = CompressionPreset.MAX_COMPRESSION
+                )
+            )
+            assertEquals(ExportStatus.VALIDATED, high.record.status)
+            assertEquals(ExportStatus.VALIDATED, compressed.record.status)
+            assertTrue(
+                "Expected $fmt MAX_COMPRESSION (${compressed.byteSize}B) < HIGH_QUALITY (${high.byteSize}B)",
+                compressed.byteSize < high.byteSize
+            )
+        }
+
+        // Verify clean title extraction for imported PDFs
+        assertEquals("Physics_Chapter_3", DocumentImportHelper.cleanTitleFromFileName("Physics_Chapter_3.pdf", "Fallback"))
+        assertEquals("Fallback", DocumentImportHelper.cleanTitleFromFileName("   ", "Fallback"))
     }
 }

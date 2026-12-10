@@ -61,6 +61,7 @@ import androidx.core.content.FileProvider
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.export.CompressionPreset
 import com.pagesnap.scanner.core.export.DocumentExportManager
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.ExportOutcome
@@ -91,7 +92,8 @@ fun ExportScreen(
 
     var selectedFormat by remember { mutableStateOf(ExportFormat.PDF_SEARCHABLE) }
     var selectedPaper by remember { mutableStateOf(PaperSize.A4) }
-    var jpegQuality by remember { mutableFloatStateOf(85f) }
+    var selectedCompression by remember { mutableStateOf(CompressionPreset.BALANCED) }
+    var jpegQuality by remember { mutableFloatStateOf(CompressionPreset.BALANCED.jpegQuality.toFloat()) }
     var showAdvanced by remember { mutableStateOf(false) }
     var pageRangeText by remember { mutableStateOf("") }
     var includePageNumbers by remember { mutableStateOf(false) }
@@ -123,7 +125,7 @@ fun ExportScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Export Document") },
+                title = { Text("Export & Compress") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -180,19 +182,36 @@ fun ExportScreen(
                         )
                     }
                 }
+            }
 
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Image Quality", style = MaterialTheme.typography.labelLarge)
-                        Text("${jpegQuality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+            if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
+                selectedFormat == ExportFormat.PDF_IMAGE ||
+                selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT ||
+                selectedFormat == ExportFormat.IMAGES_JPG
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Size Compression", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CompressionPreset.entries) { preset ->
+                            FilterChip(
+                                selected = selectedCompression == preset,
+                                onClick = {
+                                    selectedCompression = preset
+                                    jpegQuality = preset.jpegQuality.toFloat()
+                                },
+                                label = { Text(preset.label) }
+                            )
+                        }
                     }
+                    Text(
+                        text = "${selectedCompression.description} (max ${selectedCompression.maxLongSidePx} px · ${jpegQuality.roundToInt()}% quality)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Slider(
                         value = jpegQuality,
                         onValueChange = { jpegQuality = it },
-                        valueRange = 55f..95f
+                        valueRange = 35f..95f
                     )
                 }
             }
@@ -235,7 +254,6 @@ fun ExportScreen(
                     scope.launch {
                         isExporting = true
                         try {
-                            // Automatically run offline OCR first when exporting text-dependent formats
                             val needsOcr = selectedFormat == ExportFormat.PDF_SEARCHABLE ||
                                 selectedFormat == ExportFormat.TXT ||
                                 selectedFormat == ExportFormat.MARKDOWN
@@ -252,13 +270,15 @@ fun ExportScreen(
                                 }
                             }
 
-                            exportStatusLabel = "Building & Validating..."
+                            exportStatusLabel = "Compressing & Validating..."
                             val outcome = exportManager.exportDocument(
                                 documentId = documentId,
                                 options = ExportOptions(
                                     format = selectedFormat,
                                     paperSize = selectedPaper,
                                     jpegQuality = jpegQuality.roundToInt(),
+                                    maxLongSidePx = selectedCompression.maxLongSidePx,
+                                    compressionPreset = selectedCompression,
                                     includePageNumbers = includePageNumbers,
                                     pageRangeText = pageRangeText
                                 )

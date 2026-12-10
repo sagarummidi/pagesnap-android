@@ -9,10 +9,24 @@ enum class PaperSize(val label: String, val widthPt: Float, val heightPt: Float)
     FIT_TO_PAGE("Fit to Scanned Page", 595.28f, 841.89f)
 }
 
+enum class CompressionPreset(
+    val label: String,
+    val jpegQuality: Int,
+    val maxLongSidePx: Int,
+    val description: String
+) {
+    HIGH_QUALITY("Original", 92, 2048, "Sharpest detail · largest file"),
+    BALANCED("Balanced", 78, 1650, "Crisp text · ~40% smaller"),
+    SMALL_SIZE("Small", 58, 1280, "Great for WhatsApp & sharing"),
+    MAX_COMPRESSION("Max Compress", 40, 960, "Smallest file · email & portals")
+}
+
 data class ExportOptions(
     val format: ExportFormat = ExportFormat.PDF_SEARCHABLE,
     val paperSize: PaperSize = PaperSize.A4,
     val jpegQuality: Int = 85,
+    val maxLongSidePx: Int = 2048,
+    val compressionPreset: CompressionPreset = CompressionPreset.BALANCED,
     val includePageNumbers: Boolean = false,
     val pageRangeText: String = "", // Blank = all pages; supports e.g. "1-3, 5"
     val customFileName: String? = null

@@ -76,8 +76,8 @@ object PdfExporter {
 
                 val encoded = encodeBoundedJpeg(
                     file = sourceFile,
-                    maxLongSide = 2048,
-                    quality = options.jpegQuality.coerceIn(50, 96),
+                    maxLongSide = options.maxLongSidePx.coerceIn(640, 2400),
+                    quality = options.jpegQuality.coerceIn(35, 96),
                     extraRotation = if (usingOriginal) page.rotationDegrees else 0
                 )
                 val imgW = encoded.width
@@ -195,11 +195,20 @@ object PdfExporter {
     private data class EncodedJpeg(val width: Int, val height: Int, val bytes: ByteArray)
 
     private fun encodeBoundedJpeg(file: File, maxLongSide: Int, quality: Int, extraRotation: Int): EncodedJpeg {
-        val bmp = ExifBitmapDecoder.decodeUprightBounded(
+        val raw = ExifBitmapDecoder.decodeUprightBounded(
             file = file,
             maxLongSide = maxLongSide,
             extraRotationDegrees = extraRotation
         ) ?: throw AppError.EmptyOrCorruptImage("Failed to decode bitmap for PDF export.")
+        val longSide = max(raw.width, raw.height)
+        val bmp = if (longSide > maxLongSide) {
+            val ratio = maxLongSide.toFloat() / longSide.toFloat()
+            val nw = (raw.width * ratio).toInt().coerceAtLeast(1)
+            val nh = (raw.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(raw, nw, nh, true).also { if (it !== raw) raw.recycle() }
+        } else {
+            raw
+        }
 
         return try {
             val baos = ByteArrayOutputStream()

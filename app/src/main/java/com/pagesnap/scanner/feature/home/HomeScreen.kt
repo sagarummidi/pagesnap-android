@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -34,6 +34,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.pagesnap.scanner.core.data.model.Document
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -78,33 +80,53 @@ fun HomeScreen(
     var renameTarget by remember { mutableStateOf<Document?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Document?>(null) }
+    var isImporting by remember { mutableStateOf(false) }
+    var importProgressText by remember { mutableStateOf<String?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetMultipleContents()
+    val importPdfOrImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            isImporting = true
+            importProgressText = "Preparing import..."
+            var createdDocId: String? = null
             try {
                 val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
-                val doc = repository.createDraftDocument("Imported Scan $stamp")
-                var importedCount = 0
-                for (uri in uris) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        repository.importOriginalPage(doc.id, stream)
-                        importedCount++
-                    }
-                }
+                val firstName = DocumentImportHelper.resolveDisplayName(context, uris.first())
+                val title = DocumentImportHelper.cleanTitleFromFileName(
+                    fileName = if (uris.size == 1) firstName else null,
+                    fallback = "Imported $stamp"
+                )
+                val doc = repository.createDraftDocument(title)
+                createdDocId = doc.id
+
+                val importedCount = DocumentImportHelper.importUrisIntoDocument(
+                    context = context,
+                    repository = repository,
+                    documentId = doc.id,
+                    uris = uris,
+                    onProgress = { msg -> importProgressText = msg }
+                )
                 if (importedCount > 0) {
                     onOpenDocument(doc.id)
                 } else {
                     repository.deleteDocument(doc.id)
-                    snackbarHost.showSnackbar("No readable images were imported.")
+                    snackbarHost.showSnackbar("No readable PDF pages or images were found.")
                 }
             } catch (e: Exception) {
-                snackbarHost.showSnackbar(e.message ?: "Could not import image.")
+                createdDocId?.let { id ->
+                    runCatching {
+                        if (repository.getPages(id).isEmpty()) repository.deleteDocument(id)
+                    }
+                }
+                snackbarHost.showSnackbar(e.message ?: "Could not import file.")
+            } finally {
+                isImporting = false
+                importProgressText = null
             }
         }
     }
@@ -158,6 +180,7 @@ fun HomeScreen(
                             onStartScan(doc.id, ScanMode.SINGLE_PAGE)
                         }
                     },
+                    enabled = !isImporting,
                     modifier = Modifier
                         .weight(1f)
                         .height(54.dp)
@@ -175,6 +198,7 @@ fun HomeScreen(
                             onStartScan(doc.id, ScanMode.DOUBLE_PAGE_BOOK)
                         }
                     },
+                    enabled = !isImporting,
                     modifier = Modifier
                         .weight(1f)
                         .height(54.dp)
@@ -186,14 +210,21 @@ fun HomeScreen(
             }
 
             OutlinedButton(
-                onClick = { importLauncher.launch("image/*") },
+                onClick = {
+                    importPdfOrImagesLauncher.launch(arrayOf("application/pdf", "image/*"))
+                },
+                enabled = !isImporting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                Icon(Icons.Default.UploadFile, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Import Images")
+                Text(importProgressText ?: "Import PDF or Images (Convert / Compress)")
+            }
+
+            if (isImporting) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             OutlinedTextField(
@@ -220,7 +251,7 @@ fun HomeScreen(
                 ) {
                     Text(
                         text = if (documents.isEmpty()) {
-                            "No scans yet. Tap Scan, Scan Book, or Import Images to begin."
+                            "No scans yet. Tap Scan, Scan Book, or Import PDF / Images to begin."
                         } else {
                             "No documents match \"$searchQuery\"."
                         },

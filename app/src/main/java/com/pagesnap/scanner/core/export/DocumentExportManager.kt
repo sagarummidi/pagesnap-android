@@ -3,7 +3,11 @@ package com.pagesnap.scanner.core.export
 import com.pagesnap.scanner.core.common.AppError
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ErrorCode
+import android.graphics.Bitmap
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.common.SafeLogger
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.model.ExportStatus
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
@@ -78,11 +82,39 @@ class DocumentExportManager(
                     TextExporter.exportMarkdown(doc.title, selectedPages, ocrByPage, tmpFile)
                 }
                 ExportFormat.IMAGES_JPG -> {
+                    val maxSide = options.maxLongSidePx.coerceIn(640, 2400)
+                    val quality = options.jpegQuality.coerceIn(35, 96)
                     ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpFile))).use { zip ->
                         selectedPages.forEachIndexed { idx, pg ->
+                            val usingOrig = pg.processedPath == null
                             val src = File(pg.processedPath ?: pg.originalPath)
+                            val raw = ExifBitmapDecoder.decodeUprightBounded(
+                                file = src,
+                                maxLongSide = maxSide,
+                                extraRotationDegrees = if (usingOrig) pg.rotationDegrees else 0
+                            )
                             zip.putNextEntry(ZipEntry("page_${idx + 1}.jpg"))
-                            FileInputStream(src).use { it.copyTo(zip) }
+                            if (raw != null) {
+                                val longSide = max(raw.width, raw.height)
+                                val bmp = if (longSide > maxSide) {
+                                    val ratio = maxSide.toFloat() / longSide.toFloat()
+                                    Bitmap.createScaledBitmap(
+                                        raw,
+                                        (raw.width * ratio).toInt().coerceAtLeast(1),
+                                        (raw.height * ratio).toInt().coerceAtLeast(1),
+                                        true
+                                    ).also { if (it !== raw) raw.recycle() }
+                                } else raw
+                                try {
+                                    val baos = ByteArrayOutputStream()
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                    zip.write(baos.toByteArray())
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            } else {
+                                FileInputStream(src).use { it.copyTo(zip) }
+                            }
                             zip.closeEntry()
                         }
                     }
