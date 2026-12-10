@@ -11,7 +11,7 @@ import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.feature.export.ExportPlaceholderScreen
 import com.pagesnap.scanner.feature.home.HomeScreen
 import com.pagesnap.scanner.feature.review.ReviewScreen
-import com.pagesnap.scanner.feature.scanner.ScannerPlaceholderScreen
+import com.pagesnap.scanner.feature.scanner.CameraScannerScreen
 import com.pagesnap.scanner.feature.settings.SettingsScreen
 
 object Routes {
@@ -56,7 +56,7 @@ fun PageSnapNavHost(container: AppContainer) {
             val docId = entry.arguments?.getString("docId").orEmpty()
             val modeName = entry.arguments?.getString("mode") ?: ScanMode.SINGLE_PAGE.name
             val mode = runCatching { ScanMode.valueOf(modeName) }.getOrDefault(ScanMode.SINGLE_PAGE)
-            ScannerPlaceholderScreen(
+            CameraScannerScreen(
                 documentId = docId,
                 initialMode = mode,
                 repository = container.documentRepository,

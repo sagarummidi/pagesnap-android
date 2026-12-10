@@ -14,6 +14,7 @@ import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.model.ExportRecord
 import com.pagesnap.scanner.core.data.model.ExportStatus
 import com.pagesnap.scanner.core.data.model.Page
+import com.pagesnap.scanner.core.data.model.QualityFlag
 import com.pagesnap.scanner.core.data.model.ReadingDirection
 import com.pagesnap.scanner.core.storage.PageFileStorage
 import kotlinx.coroutines.flow.Flow
@@ -41,7 +42,9 @@ interface DocumentRepository {
     suspend fun importOriginalPage(
         documentId: String,
         inputStream: InputStream,
-        isSpread: Boolean = false
+        isSpread: Boolean = false,
+        cornersNormalized: String? = null,
+        qualityFlags: Set<QualityFlag> = emptySet()
     ): Page
 
     suspend fun deletePage(documentId: String, pageId: String)
@@ -123,7 +126,9 @@ class RoomDocumentRepository(
     override suspend fun importOriginalPage(
         documentId: String,
         inputStream: InputStream,
-        isSpread: Boolean
+        isSpread: Boolean,
+        cornersNormalized: String?,
+        qualityFlags: Set<QualityFlag>
     ): Page = withContext(dispatchers.io) {
         val pageId = UUID.randomUUID().toString()
         val saved = storage.saveOriginal(documentId = documentId, pageId = pageId, inputStream = inputStream)
@@ -146,7 +151,9 @@ class RoomDocumentRepository(
             height = saved.height,
             captureTimestampEpochMs = now,
             processingStatus = ProcessingStage.CAPTURED,
-            isSpread = isSpread
+            qualityFlags = qualityFlags,
+            isSpread = isSpread,
+            cornersNormalized = cornersNormalized
         )
         pageDao.upsert(page.toEntity())
         documentDao.updatePageCount(documentId, currentCount + 1, now)
