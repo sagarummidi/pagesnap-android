@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -48,6 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -99,6 +102,7 @@ import com.pagesnap.scanner.core.export.CompressionPreset
 import com.pagesnap.scanner.core.export.DocumentExportManager
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.PaperSize
+import com.pagesnap.scanner.core.storage.BookMetadataStore
 import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,6 +126,9 @@ fun HomeScreen(
     var renameTarget by remember { mutableStateOf<Document?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Document?>(null) }
+    var categoryTarget by remember { mutableStateOf<Document?>(null) }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var categoryTick by remember { mutableStateOf(0) }
     var isImporting by remember { mutableStateOf(false) }
     var importProgressText by remember { mutableStateOf<String?>(null) }
 
@@ -188,9 +195,14 @@ fun HomeScreen(
         }
     }
 
-    val filteredDocs = remember(documents, searchQuery, ocrMatchedIds) {
-        if (searchQuery.isBlank()) documents
-        else documents.filter {
+    val filteredDocs = remember(documents, searchQuery, ocrMatchedIds, selectedCategory, categoryTick) {
+        val catFiltered = if (selectedCategory == "All") {
+            documents
+        } else {
+            documents.filter { BookMetadataStore.getCategory(context, it.id) == selectedCategory }
+        }
+        if (searchQuery.isBlank()) catFiltered
+        else catFiltered.filter {
             it.title.contains(searchQuery.trim(), ignoreCase = true) || it.id in ocrMatchedIds
         }
     }
@@ -345,6 +357,7 @@ fun HomeScreen(
                             scope.launch {
                                 val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
                                 val doc = repository.createDraftDocument("Book $stamp")
+                                BookMetadataStore.setCategory(context, doc.id, "Books")
                                 onStartScan(doc.id, ScanMode.DOUBLE_PAGE_BOOK)
                             }
                         }
@@ -360,6 +373,7 @@ fun HomeScreen(
                             scope.launch {
                                 val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
                                 val doc = repository.createDraftDocument("ID Card $stamp")
+                                BookMetadataStore.setCategory(context, doc.id, "IDs")
                                 onStartScan(doc.id, ScanMode.ID_CARD)
                             }
                         }
@@ -431,6 +445,19 @@ fun HomeScreen(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            if (!mergeMode && documents.isNotEmpty()) {
+                val categories = listOf("All") + BookMetadataStore.DEFAULT_CATEGORIES
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(categories) { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                }
             }
 
             Row(
@@ -527,6 +554,8 @@ fun HomeScreen(
                                     }
                                 }
                             },
+                            categoryLabel = BookMetadataStore.getCategory(context, doc.id),
+                            onSetCategory = { categoryTarget = doc },
                             onRename = {
                                 renameTarget = doc
                                 renameText = doc.title
@@ -564,6 +593,33 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    categoryTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { categoryTarget = null },
+            title = { Text("Move \"${target.title}\"") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BookMetadataStore.DEFAULT_CATEGORIES.forEach { cat ->
+                        val active = BookMetadataStore.getCategory(context, target.id) == cat
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                BookMetadataStore.setCategory(context, target.id, cat)
+                                categoryTick++
+                                categoryTarget = null
+                            },
+                            label = { Text(cat) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { categoryTarget = null }) { Text("Close") }
             }
         )
     }
@@ -832,6 +888,8 @@ private fun DocumentRowCard(
     mergeMode: Boolean,
     selectedForMerge: Boolean,
     onClick: () -> Unit,
+    categoryLabel: String,
+    onSetCategory: () -> Unit,
     onQuickShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
@@ -948,10 +1006,11 @@ private fun DocumentRowCard(
                         )
                     }
                     Text(
-                        text = dateLabel,
+                        text = "$categoryLabel · $dateLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -983,6 +1042,14 @@ private fun DocumentRowCard(
                                 }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Category ($categoryLabel)") },
+                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onSetCategory()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Rename") },
                             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },

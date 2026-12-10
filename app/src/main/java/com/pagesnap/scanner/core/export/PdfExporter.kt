@@ -15,8 +15,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Streaming PDF 1.4 exporter supporting both Image PDF and Searchable PDF
- * (multi-line aligned invisible OCR text layer using rendering mode 3 Tr).
+ * Streaming PDF 1.4 exporter supporting Image PDF, Searchable PDF (invisible OCR text layer),
+ * and optional 128-bit RC4 PDF password protection.
  * Processes one page at a time to keep memory O(1) even on 200+ page books.
  */
 object PdfExporter {
@@ -32,7 +32,12 @@ object PdfExporter {
             throw AppError.FileWriteFailed("Cannot export PDF with zero pages.")
         }
 
-        val totalObjs = 3 + pages.size * 3
+        val encryptor = options.pdfPassword?.trim()?.takeIf { it.isNotEmpty() }?.let { pwd ->
+            PdfEncryptor(userPassword = pwd)
+        }
+        val baseObjCount = 3 + pages.size * 3
+        val encryptObjId = if (encryptor != null) baseObjCount + 1 else -1
+        val totalObjs = if (encryptor != null) baseObjCount + 1 else baseObjCount
         val xrefOffsets = LongArray(totalObjs + 1)
         var offset = 0L
         var embeddedAnyOcrText = false
@@ -83,6 +88,7 @@ object PdfExporter {
                 )
                 val imgW = encoded.width
                 val imgH = encoded.height
+                val imgPayload = encryptor?.encryptObjectBytes(imgObjId, encoded.bytes) ?: encoded.bytes
 
                 var pdfW: Float
                 var pdfH: Float
@@ -119,9 +125,9 @@ object PdfExporter {
                 writeAscii(
                     "$imgObjId 0 obj\n" +
                         "<< /Type /XObject /Subtype /Image /Width $imgW /Height $imgH " +
-                        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${encoded.bytes.size} >>\nstream\n"
+                        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imgPayload.size} >>\nstream\n"
                 )
-                writeBytes(encoded.bytes)
+                writeBytes(imgPayload)
                 writeAscii("\nendstream\nendobj\n")
 
                 val streamBuilder = StringBuilder()
@@ -136,7 +142,7 @@ object PdfExporter {
                 if (includeSearchableText) {
                     val blocks = ocrBlocksByPage[page.id].orEmpty()
                     if (blocks.isNotEmpty()) {
-                        streamBuilder.append("BT\n3 Tr\n") // Rendering mode 3 = invisible selectable text
+                        streamBuilder.append("BT\n3 Tr\n")
                         for (block in blocks) {
                             val lines = block.text.lines().map { sanitizePdfText(it) }.filter { it.isNotEmpty() }
                             if (lines.isEmpty()) continue
@@ -175,11 +181,21 @@ object PdfExporter {
                     )
                 }
 
-                val streamBytes = streamBuilder.toString().toByteArray(StandardCharsets.ISO_8859_1)
+                val rawStreamBytes = streamBuilder.toString().toByteArray(StandardCharsets.ISO_8859_1)
+                val streamPayload = encryptor?.encryptObjectBytes(contentObjId, rawStreamBytes) ?: rawStreamBytes
                 xrefOffsets[contentObjId] = offset
-                writeAscii("$contentObjId 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n")
-                writeBytes(streamBytes)
-                writeAscii("endstream\nendobj\n")
+                writeAscii("$contentObjId 0 obj\n<< /Length ${streamPayload.size} >>\nstream\n")
+                writeBytes(streamPayload)
+                writeAscii("\nendstream\nendobj\n")
+            }
+
+            if (encryptor != null) {
+                xrefOffsets[encryptObjId] = offset
+                writeAscii(
+                    "$encryptObjId 0 obj\n" +
+                        "<< /Filter /Standard /V 2 /R 3 /Length 128 /P ${encryptor.permissions} " +
+                        "/O <${encryptor.ownerKeyHex()}> /U <${encryptor.userKeyHex()}> >>\nendobj\n"
+                )
             }
 
             val xrefStart = offset
@@ -187,7 +203,15 @@ object PdfExporter {
             for (i in 1..totalObjs) {
                 writeAscii(String.format(Locale.US, "%010d 00000 n \n", xrefOffsets[i]))
             }
-            writeAscii("trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
+            if (encryptor != null) {
+                val idHex = encryptor.fileIdHex()
+                writeAscii(
+                    "trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R /Encrypt $encryptObjId 0 R /ID [<$idHex> <$idHex>] >>\n" +
+                        "startxref\n$xrefStart\n%%EOF\n"
+                )
+            } else {
+                writeAscii("trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
+            }
             out.flush()
         }
         return embeddedAnyOcrText

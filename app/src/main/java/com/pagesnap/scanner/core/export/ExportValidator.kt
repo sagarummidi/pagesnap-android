@@ -56,7 +56,8 @@ object ExportValidator {
         if (!latin1.contains("/Count $expectedPageCount")) {
             throw AppError.FileWriteFailed("PDF validation failed: page count mismatch (expected $expectedPageCount).")
         }
-        if (expectSearchableTextLayer && !latin1.contains("3 Tr")) {
+        val isEncrypted = latin1.contains("/Encrypt ")
+        if (expectSearchableTextLayer && !isEncrypted && !latin1.contains("3 Tr")) {
             throw AppError.FileWriteFailed("PDF validation failed: expected invisible OCR text layer not found.")
         }
     }

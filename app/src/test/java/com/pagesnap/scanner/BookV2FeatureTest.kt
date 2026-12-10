@@ -10,6 +10,8 @@ import com.pagesnap.scanner.core.data.model.QualityFlag
 import com.pagesnap.scanner.core.export.DocxExporter
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.ExportValidator
+import com.pagesnap.scanner.core.export.PdfEncryptor
+import com.pagesnap.scanner.core.export.PdfExporter
 import com.pagesnap.scanner.core.vision.BookIntegrityAnalyzer
 import com.pagesnap.scanner.core.vision.ImageEnhancer
 import com.pagesnap.scanner.core.vision.IntegrityIssueType
@@ -133,6 +135,46 @@ class BookV2FeatureTest {
             }
         } finally {
             outFile.delete()
+        }
+    }
+
+    @Test
+    fun pdfEncryptorAndPasswordProtectedPdfExportPassValidation() {
+        val enc = PdfEncryptor("secret123")
+        val plain = "Confidential KYC Page".toByteArray(StandardCharsets.UTF_8)
+        val cipher = enc.encryptObjectBytes(5, plain)
+        val decrypted = enc.encryptObjectBytes(5, cipher)
+        assertEquals(String(plain, StandardCharsets.UTF_8), String(decrypted, StandardCharsets.UTF_8))
+
+        val imgFile = File.createTempFile("enc_src_", ".jpg")
+        val pdfFile = File.createTempFile("enc_out_", ".pdf")
+        try {
+            val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            imgFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            bmp.recycle()
+
+            val pg = fakePage("p_enc", 0).copy(originalPath = imgFile.absolutePath)
+            PdfExporter.export(
+                pages = listOf(pg),
+                ocrBlocksByPage = emptyMap(),
+                options = ExportOptions(format = ExportFormat.PDF_IMAGE, pdfPassword = "secret123"),
+                includeSearchableText = false,
+                outputFile = pdfFile
+            )
+            ExportValidator.validate(
+                file = pdfFile,
+                format = ExportFormat.PDF_IMAGE,
+                expectedPageCount = 1,
+                expectSearchableTextLayer = false
+            )
+            val rawPdf = String(pdfFile.readBytes(), StandardCharsets.ISO_8859_1)
+            assertTrue("Expected /Encrypt dictionary", rawPdf.contains("/Encrypt "))
+            assertTrue("Expected /V 2 /R 3 /Length 128", rawPdf.contains("/V 2 /R 3 /Length 128"))
+            assertTrue("Expected /ID array", rawPdf.contains("/ID ["))
+        } finally {
+            imgFile.delete()
+            pdfFile.delete()
         }
     }
 

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -134,6 +136,31 @@ fun ReviewScreen(
     var renameInput by remember { mutableStateOf("") }
     var pendingDeletePage by remember { mutableStateOf<Page?>(null) }
     var integrityReport by remember { mutableStateOf<BookIntegrityReport?>(null) }
+    var showBookSearch by remember { mutableStateOf(false) }
+    var bookSearchQuery by remember { mutableStateOf("") }
+    var matchingPageIds by remember { mutableStateOf<Set<String>?>(null) }
+
+    LaunchedEffect(bookSearchQuery, pages.size) {
+        val q = bookSearchQuery.trim()
+        if (q.isEmpty()) {
+            matchingPageIds = null
+        } else {
+            val ocrBlocks = repository.getOcrBlocksForDocument(documentId)
+            val ocrMatched = ocrBlocks
+                .filter { it.text.contains(q, ignoreCase = true) }
+                .map { it.pageId }
+                .toSet()
+            val noteMatched = pages
+                .filter { BookMetadataStore.getNote(context, it.id).contains(q, ignoreCase = true) }
+                .map { it.id }
+                .toSet()
+            matchingPageIds = ocrMatched + noteMatched
+        }
+    }
+    val visiblePages = remember(pages, matchingPageIds) {
+        val ids = matchingPageIds
+        if (ids == null) pages else pages.filter { it.id in ids }
+    }
 
     LaunchedEffect(documentId, pages.size) {
         val hasPending = pages.any { it.processingStatus == ProcessingStage.CAPTURED }
@@ -204,6 +231,16 @@ fun ReviewScreen(
                     }
                 },
                 actions = {
+                    // Search within this book (OCR text + page notes)
+                    IconButton(
+                        enabled = pages.isNotEmpty(),
+                        onClick = {
+                            showBookSearch = !showBookSearch
+                            if (!showBookSearch) bookSearchQuery = ""
+                        }
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = "Search inside this book")
+                    }
                     // 1-Tap Book Integrity, Missing Pages, Duplicates & Chapters Check
                     IconButton(
                         enabled = pages.isNotEmpty() && !busy,
@@ -348,6 +385,26 @@ fun ReviewScreen(
                 )
             }
 
+            if (showBookSearch) {
+                OutlinedTextField(
+                    value = bookSearchQuery,
+                    onValueChange = { bookSearchQuery = it },
+                    placeholder = { Text("Search OCR text or notes in this book") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            bookSearchQuery = ""
+                            showBookSearch = false
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close search")
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -400,7 +457,8 @@ fun ReviewScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+                    itemsIndexed(visiblePages, key = { _, p -> p.id }) { _, page ->
+                        val idx = pages.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
                         val pageBookmarked = remember(page.id, pages.size) {
                             BookMetadataStore.isBookmarked(context, page.id)
                         }

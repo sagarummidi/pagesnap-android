@@ -29,6 +29,7 @@ data class ExportOptions(
     val compressionPreset: CompressionPreset = CompressionPreset.BALANCED,
     val targetMaxBytes: Long? = null, // Optional exact size cap (e.g. 200 * 1024L for 200 KB)
     val watermarkText: String? = null, // Optional diagonal privacy watermark (e.g. "FOR KYC ONLY")
+    val pdfPassword: String? = null, // Optional PDF 1.4 128-bit password protection
     val includePageNumbers: Boolean = false,
     val pageRangeText: String = "", // Blank = all pages; supports e.g. "1-3, 5"
     val customFileName: String? = null

@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.pagesnap.scanner.core.common.DispatcherProvider
@@ -110,6 +111,8 @@ fun ExportScreen(
     val todayShort = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date()).uppercase(Locale.getDefault()) }
     var watermarkEnabled by remember { mutableStateOf(false) }
     var watermarkText by remember { mutableStateOf("FOR KYC ONLY · $todayShort") }
+    var passwordEnabled by remember { mutableStateOf(false) }
+    var pdfPasswordInput by remember { mutableStateOf("") }
 
     var showAdvanced by remember { mutableStateOf(false) }
     var pageRangeText by remember { mutableStateOf("") }
@@ -332,6 +335,36 @@ fun ExportScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+
+                    if (selectedFormat == ExportFormat.PDF_SEARCHABLE || selectedFormat == ExportFormat.PDF_IMAGE) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Password Protect PDF", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "128-bit offline PDF encryption before sharing",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = passwordEnabled, onCheckedChange = { passwordEnabled = it })
+                        }
+                        if (passwordEnabled) {
+                            OutlinedTextField(
+                                value = pdfPasswordInput,
+                                onValueChange = { pdfPasswordInput = it },
+                                label = { Text("PDF open password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
             }
 
@@ -433,6 +466,9 @@ fun ExportScreen(
                                     compressionPreset = selectedCompression,
                                     targetMaxBytes = selectedTargetKb?.let { it.toLong() * 1024L },
                                     watermarkText = if (watermarkEnabled) watermarkText.trim().takeIf { it.isNotEmpty() } else null,
+                                    pdfPassword = if (passwordEnabled && (selectedFormat == ExportFormat.PDF_SEARCHABLE || selectedFormat == ExportFormat.PDF_IMAGE)) {
+                                        pdfPasswordInput.trim().takeIf { it.isNotEmpty() }
+                                    } else null,
                                     includePageNumbers = includePageNumbers,
                                     pageRangeText = pageRangeText
                                 )
