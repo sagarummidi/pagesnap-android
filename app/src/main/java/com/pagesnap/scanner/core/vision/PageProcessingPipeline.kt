@@ -22,7 +22,8 @@ import kotlin.math.max
 
 /**
  * Bounded sequential background processing pipeline (concurrency = 1 by default).
- * Always reads from immutable [Page.originalPath], writes separate processed master,
+ * Always reads from immutable [Page.originalPath], runs high-res RGB+Chroma post-capture
+ * edge refinement directly on the actual saved photo, writes a separate processed master,
  * updates thumbnail, and transitions Room processingStatus safely.
  */
 class PageProcessingPipeline(
@@ -32,11 +33,32 @@ class PageProcessingPipeline(
 ) {
     private val processingMutex = Mutex()
 
+    suspend fun autoDetectCorners(
+        pageId: String,
+        extraRotationDegrees: Int = 0
+    ): PageQuad? = withContext(dispatchers.default) {
+        val current = repository.getPage(pageId) ?: return@withContext null
+        val originalFile = File(current.originalPath)
+        if (!originalFile.exists() || originalFile.length() == 0L) return@withContext null
+        val decoded = decodeExifNormalizedBounded(originalFile, maxLongSide = 1280, extraRotationDegrees = extraRotationDegrees)
+            ?: return@withContext null
+        try {
+            PageEdgeRefiner.detectAndRefineOnBitmap(
+                bitmap = decoded,
+                isSpread = current.isSpread,
+                priorQuad = null
+            )
+        } finally {
+            decoded.recycle()
+        }
+    }
+
     suspend fun processPage(
         pageId: String,
         profile: EnhancementProfile? = null,
         extraRotationDegrees: Int = 0,
-        conservativeMargin: Float = 0.018f
+        conservativeMargin: Float = 0.008f,
+        skipAutoRedetect: Boolean = false
     ): Page = processingMutex.withLock {
         withContext(dispatchers.default) {
             val current = repository.getPage(pageId)
@@ -57,9 +79,25 @@ class PageProcessingPipeline(
                 var warped: Bitmap? = null
                 var enhanced: Bitmap? = null
                 try {
-                    val quad = PageQuad.deserializeNormalized(current.cornersNormalized)
-                    warped = if (quad != null && quad.isConvex()) {
-                        PerspectiveWarper.warp(decoded, quad, conservativeMargin = conservativeMargin, maxLongSide = 2048)
+                    val savedQuad = PageQuad.deserializeNormalized(current.cornersNormalized)
+                    val effectiveQuad = if (skipAutoRedetect) {
+                        savedQuad
+                    } else {
+                        // High-res RGB+Chroma detection + 4-edge line intersection directly on actual captured photo
+                        PageEdgeRefiner.detectAndRefineOnBitmap(
+                            bitmap = decoded,
+                            isSpread = current.isSpread,
+                            priorQuad = savedQuad
+                        ) ?: savedQuad
+                    }
+
+                    warped = if (effectiveQuad != null && effectiveQuad.isConvex()) {
+                        PerspectiveWarper.warp(
+                            source = decoded,
+                            normalizedQuad = effectiveQuad,
+                            conservativeMargin = conservativeMargin,
+                            maxLongSide = 2048
+                        )
                     } else {
                         decoded
                     }
@@ -88,6 +126,7 @@ class PageProcessingPipeline(
                         thumbnailPath = thumb ?: current.thumbnailPath,
                         width = saved.width,
                         height = saved.height,
+                        cornersNormalized = effectiveQuad?.serializeNormalized() ?: current.cornersNormalized,
                         processingStatus = ProcessingStage.PROCESSED,
                         qualityFlags = qualityFlags,
                         enhancementProfile = targetProfile

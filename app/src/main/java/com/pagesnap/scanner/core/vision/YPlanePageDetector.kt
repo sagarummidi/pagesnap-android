@@ -2,7 +2,6 @@ package com.pagesnap.scanner.core.vision
 
 import com.pagesnap.scanner.core.data.model.ScanMode
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -29,8 +28,8 @@ interface PageDetector {
  *      even on light/patterned desks and prevents bright background patches from bleeding to the border.
  *   2. Adaptive Bright-Paper Segmentation (biased Otsu + 3x3 smoothing + border isolation) — handles
  *      classic dark-desk / warm-wood scenes with clean high-contrast silhouettes.
- * Both cues produce candidate quadrilaterals refined via boundary convex-hull / extremal corners
- * and scored by area, convexity, rectangular fill, border gradient alignment, and temporal continuity.
+ * Both cues produce candidate quadrilaterals refined via robust 4-edge line-fitting & intersection
+ * so corners lock tightly onto straight physical paper edges even with fingers or rounded corners.
  */
 class YPlanePageDetector : PageDetector {
 
@@ -146,9 +145,9 @@ class YPlanePageDetector : PageDetector {
             }
         }
 
-        // Refine best quadrilateral corners by snapping slightly toward peak Sobel edge gradient
+        // Refine best quadrilateral via robust 4-edge line-fitting & intersection
         val refinedQuad = if (bestQuad != null && bestScore >= 0.34f) {
-            refineQuadToEdges(bestQuad, w, h)
+            PageEdgeRefiner.refineQuadByLineIntersection(bestQuad, grad, smooth, w, h)
         } else {
             null
         }
@@ -387,41 +386,6 @@ class YPlanePageDetector : PageDetector {
         return if (bestQuad != null) bestQuad to bestScore else null
     }
 
-    /**
-     * Nudges each detected corner within a small +-2px window toward the peak local Sobel gradient
-     * so the crop locks tightly onto the physical paper boundary.
-     */
-    private fun refineQuadToEdges(quad: PageQuad, w: Int, h: Int): PageQuad {
-        fun snapCorner(pt: NormPoint): NormPoint {
-            val cx = (pt.x * (w - 1)).toInt().coerceIn(2, w - 3)
-            val cy = (pt.y * (h - 1)).toInt().coerceIn(2, h - 3)
-            var bestX = cx
-            var bestY = cy
-            var bestG = grad[cy * w + cx]
-            for (dy in -2..2) {
-                val y = (cy + dy).coerceIn(1, h - 2)
-                val row = y * w
-                for (dx in -2..2) {
-                    val x = (cx + dx).coerceIn(1, w - 2)
-                    val g = grad[row + x]
-                    if (g > bestG + 6) {
-                        bestG = g
-                        bestX = x
-                        bestY = y
-                    }
-                }
-            }
-            return NormPoint(bestX.toFloat() / (w - 1), bestY.toFloat() / (h - 1))
-        }
-        val snapped = PageQuad(
-            topLeft = snapCorner(quad.topLeft),
-            topRight = snapCorner(quad.topRight),
-            bottomRight = snapCorner(quad.bottomRight),
-            bottomLeft = snapCorner(quad.bottomLeft)
-        )
-        return if (snapped.isConvex()) snapped else quad
-    }
-
     private fun measureBorderGradient(w: Int, h: Int, quad: PageQuad): Float {
         val pts = quad.points()
         var strong = 0
@@ -433,7 +397,6 @@ class YPlanePageDetector : PageDetector {
                 val t = s / 9f
                 val px = ((a.x + (b.x - a.x) * t) * (w - 1)).toInt().coerceIn(2, w - 3)
                 val py = ((a.y + (b.y - a.y) * t) * (h - 1)).toInt().coerceIn(2, h - 3)
-                // Check max gradient in 3x3 around border point
                 var localMax = 0
                 for (dy in -1..1) {
                     val r = (py + dy) * w
