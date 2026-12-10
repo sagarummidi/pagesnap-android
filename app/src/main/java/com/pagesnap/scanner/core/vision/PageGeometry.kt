@@ -79,6 +79,49 @@ data class PageQuad(
             String.format(Locale.US, "%.4f,%.4f", it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f))
         }
     }
+
+    /**
+     * Expands the quadrilateral outward from its centroid by [marginFraction] (e.g. 0.025f)
+     * so text near page edges is conservatively preserved.
+     */
+    fun expandedWithMargin(marginFraction: Float = 0.025f): PageQuad {
+        val c = center()
+        fun expand(pt: NormPoint): NormPoint {
+            val dx = pt.x - c.x
+            val dy = pt.y - c.y
+            return NormPoint(
+                x = (pt.x + dx * marginFraction).coerceIn(0f, 1f),
+                y = (pt.y + dy * marginFraction).coerceIn(0f, 1f)
+            )
+        }
+        return PageQuad(
+            topLeft = expand(topLeft),
+            topRight = expand(topRight),
+            bottomRight = expand(bottomRight),
+            bottomLeft = expand(bottomLeft)
+        )
+    }
+
+    companion object {
+        fun fullFrame(): PageQuad = PageQuad(
+            topLeft = NormPoint(0f, 0f),
+            topRight = NormPoint(1f, 0f),
+            bottomRight = NormPoint(1f, 1f),
+            bottomLeft = NormPoint(0f, 1f)
+        )
+
+        fun deserializeNormalized(raw: String?): PageQuad? {
+            if (raw.isNullOrBlank()) return null
+            val nums = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+            if (nums.size != 8) return null
+            return PageQuad(
+                topLeft = NormPoint(nums[0].coerceIn(0f, 1f), nums[1].coerceIn(0f, 1f)),
+                topRight = NormPoint(nums[2].coerceIn(0f, 1f), nums[3].coerceIn(0f, 1f)),
+                bottomRight = NormPoint(nums[4].coerceIn(0f, 1f), nums[5].coerceIn(0f, 1f)),
+                bottomLeft = NormPoint(nums[6].coerceIn(0f, 1f), nums[7].coerceIn(0f, 1f))
+            )
+        }
+    }
 }
 
 data class GutterEstimate(

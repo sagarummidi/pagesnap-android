@@ -8,6 +8,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.pagesnap.scanner.AppContainer
 import com.pagesnap.scanner.core.data.model.ScanMode
+import com.pagesnap.scanner.feature.editor.PageEditorScreen
 import com.pagesnap.scanner.feature.export.ExportPlaceholderScreen
 import com.pagesnap.scanner.feature.home.HomeScreen
 import com.pagesnap.scanner.feature.review.ReviewScreen
@@ -18,11 +19,13 @@ object Routes {
     const val HOME = "home"
     const val SCAN = "scan/{docId}/{mode}"
     const val REVIEW = "review/{docId}"
+    const val EDITOR = "editor/{pageId}"
     const val EXPORT = "export/{docId}"
     const val SETTINGS = "settings"
 
     fun scan(docId: String, mode: ScanMode) = "scan/$docId/${mode.name}"
     fun review(docId: String) = "review/$docId"
+    fun editor(pageId: String) = "editor/$pageId"
     fun export(docId: String) = "export/$docId"
 }
 
@@ -77,9 +80,25 @@ fun PageSnapNavHost(container: AppContainer) {
             ReviewScreen(
                 documentId = docId,
                 repository = container.documentRepository,
+                pipeline = container.pageProcessingPipeline,
                 dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() },
+                onOpenPageEditor = { pageId -> navController.navigate(Routes.editor(pageId)) },
                 onOpenExport = { id -> navController.navigate(Routes.export(id)) }
+            )
+        }
+
+        composable(
+            route = Routes.EDITOR,
+            arguments = listOf(navArgument("pageId") { type = NavType.StringType })
+        ) { entry ->
+            val pageId = entry.arguments?.getString("pageId").orEmpty()
+            PageEditorScreen(
+                pageId = pageId,
+                repository = container.documentRepository,
+                pipeline = container.pageProcessingPipeline,
+                dispatchers = container.dispatchers,
+                onBack = { navController.popBackStack() }
             )
         }
 

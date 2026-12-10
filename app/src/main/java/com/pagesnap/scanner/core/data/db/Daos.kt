@@ -43,6 +43,12 @@ interface PageDao {
     @Query("SELECT * FROM pages WHERE documentId = :documentId ORDER BY pageIndex ASC")
     suspend fun getPages(documentId: String): List<PageEntity>
 
+    @Query("SELECT * FROM pages WHERE id = :pageId LIMIT 1")
+    suspend fun getById(pageId: String): PageEntity?
+
+    @Query("SELECT * FROM pages WHERE id = :pageId LIMIT 1")
+    fun observeById(pageId: String): Flow<PageEntity?>
+
     @Query("SELECT COUNT(*) FROM pages WHERE documentId = :documentId")
     suspend fun countForDocument(documentId: String): Int
 

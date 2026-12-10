@@ -8,6 +8,7 @@ import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.data.repository.RoomDocumentRepository
 import com.pagesnap.scanner.core.storage.FileSystemPageStorage
 import com.pagesnap.scanner.core.storage.PageFileStorage
+import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 
 class AppContainer(context: Context) {
     val dispatchers: DispatcherProvider = DefaultDispatcherProvider()
@@ -20,6 +21,11 @@ class AppContainer(context: Context) {
         documentDao = database.documentDao(),
         pageDao = database.pageDao(),
         exportDao = database.exportDao(),
+        storage = storage,
+        dispatchers = dispatchers
+    )
+    val pageProcessingPipeline: PageProcessingPipeline = PageProcessingPipeline(
+        repository = documentRepository,
         storage = storage,
         dispatchers = dispatchers
     )

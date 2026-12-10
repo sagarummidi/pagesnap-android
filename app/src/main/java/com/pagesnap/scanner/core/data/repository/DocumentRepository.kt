@@ -27,6 +27,10 @@ interface DocumentRepository {
     fun observeDocuments(): Flow<List<Document>>
     fun observeDocument(documentId: String): Flow<Document?>
     fun observePages(documentId: String): Flow<List<Page>>
+    fun observePage(pageId: String): Flow<Page?>
+    suspend fun getPages(documentId: String): List<Page>
+    suspend fun getPage(pageId: String): Page?
+    suspend fun updatePage(page: Page)
     fun observeExports(documentId: String): Flow<List<ExportRecord>>
 
     suspend fun createDraftDocument(
@@ -75,6 +79,21 @@ class RoomDocumentRepository(
 
     override fun observePages(documentId: String): Flow<List<Page>> =
         pageDao.observePages(documentId).map { list -> list.map { it.toDomain() } }
+
+    override fun observePage(pageId: String): Flow<Page?> =
+        pageDao.observeById(pageId).map { it?.toDomain() }
+
+    override suspend fun getPages(documentId: String): List<Page> = withContext(dispatchers.io) {
+        pageDao.getPages(documentId).map { it.toDomain() }
+    }
+
+    override suspend fun getPage(pageId: String): Page? = withContext(dispatchers.io) {
+        pageDao.getById(pageId)?.toDomain()
+    }
+
+    override suspend fun updatePage(page: Page) = withContext(dispatchers.io) {
+        pageDao.upsert(page.toEntity())
+    }
 
     override fun observeExports(documentId: String): Flow<List<ExportRecord>> =
         exportDao.observeExports(documentId).map { list -> list.map { it.toDomain() } }
