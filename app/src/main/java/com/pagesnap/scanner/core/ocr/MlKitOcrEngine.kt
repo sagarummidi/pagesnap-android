@@ -1,20 +1,19 @@
 package com.pagesnap.scanner.core.ocr
 
-import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.pagesnap.scanner.core.common.AppError
 import com.pagesnap.scanner.core.common.DispatcherProvider
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import kotlin.math.max
 
 /**
  * On-device ML Kit Text Recognition adapter (bundled Latin/English model; 100% offline).
- * Keeps recognized text out of logs and normalizes bounding boxes to [0f..1f].
+ * Decodes EXIF-upright bitmaps, keeps recognized text out of logs, and normalizes boxes to [0f..1f].
  */
 class MlKitOcrEngine(
     private val dispatchers: DispatcherProvider
@@ -33,18 +32,9 @@ class MlKitOcrEngine(
             throw AppError.EmptyOrCorruptImage("OCR input image is missing or empty.")
         }
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val maxDim = max(bounds.outWidth, bounds.outHeight)
-        if (maxDim <= 0) {
-            throw AppError.EmptyOrCorruptImage("Could not decode OCR image bounds.")
-        }
-        var sample = 1
-        while (maxDim / (sample * 2) >= 2048) sample *= 2
-
-        val bitmap = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = ExifBitmapDecoder.decodeUprightBounded(
+            file = file,
+            maxLongSide = 2048
         ) ?: throw AppError.EmptyOrCorruptImage("Failed to decode bitmap for OCR.")
 
         try {

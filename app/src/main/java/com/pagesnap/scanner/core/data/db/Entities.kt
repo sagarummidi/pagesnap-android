@@ -1,5 +1,6 @@
 package com.pagesnap.scanner.core.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -54,7 +55,9 @@ data class PageEntity(
     val qualityFlagsSerialized: String,
     val isSpread: Boolean,
     val enhancementProfile: EnhancementProfile,
-    val cornersNormalized: String?
+    val cornersNormalized: String?,
+    @ColumnInfo(defaultValue = "0")
+    val rotationDegrees: Int = 0
 )
 
 @Entity(
@@ -146,7 +149,8 @@ fun PageEntity.toDomain() = Page(
     },
     isSpread = isSpread,
     enhancementProfile = enhancementProfile,
-    cornersNormalized = cornersNormalized
+    cornersNormalized = cornersNormalized,
+    rotationDegrees = rotationDegrees
 )
 
 fun Page.toEntity() = PageEntity(
@@ -163,7 +167,8 @@ fun Page.toEntity() = PageEntity(
     qualityFlagsSerialized = qualityFlags.joinToString(",") { it.name },
     isSpread = isSpread,
     enhancementProfile = enhancementProfile,
-    cornersNormalized = cornersNormalized
+    cornersNormalized = cornersNormalized,
+    rotationDegrees = rotationDegrees
 )
 
 fun OcrBlockEntity.toDomain() = OcrBlock(

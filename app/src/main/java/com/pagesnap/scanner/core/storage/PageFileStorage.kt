@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import com.pagesnap.scanner.core.common.AppError
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ErrorCode
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.common.SafeLogger
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -44,7 +45,7 @@ interface PageFileStorage {
         documentId: String,
         pageId: String,
         sourcePath: String,
-        maxDimensionPx: Int = 320
+        maxDimensionPx: Int = 360
     ): String?
 
     suspend fun deleteDocumentFiles(documentId: String)
@@ -184,24 +185,15 @@ class FileSystemPageStorage(
         val tmpFile = File(tempDir, "thumb_${pageId}_${System.nanoTime()}.tmp")
 
         try {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(srcFile.absolutePath, opts)
-            val maxSrc = maxOf(opts.outWidth, opts.outHeight)
-            if (maxSrc <= 0) return@withContext null
-
-            var sampleSize = 1
-            while (maxSrc / (sampleSize * 2) >= maxDimensionPx) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            val bitmap = BitmapFactory.decodeFile(srcFile.absolutePath, decodeOpts) ?: return@withContext null
+            // Decode EXIF-upright so camera-captured originals never produce sideways thumbnails
+            val bitmap = ExifBitmapDecoder.decodeUprightBounded(
+                file = srcFile,
+                maxLongSide = maxDimensionPx,
+                preferredConfig = Bitmap.Config.RGB_565
+            ) ?: return@withContext null
             try {
                 FileOutputStream(tmpFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
                     out.flush()
                     runCatching { out.fd.sync() }
                 }

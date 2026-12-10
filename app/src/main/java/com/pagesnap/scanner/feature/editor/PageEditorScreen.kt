@@ -1,8 +1,5 @@
 package com.pagesnap.scanner.feature.editor
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -23,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
@@ -73,8 +71,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.exifinterface.media.ExifInterface
 import com.pagesnap.scanner.core.common.DispatcherProvider
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.data.model.EnhancementProfile
 import com.pagesnap.scanner.core.data.model.QualityFlag
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
@@ -85,6 +83,7 @@ import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import com.pagesnap.scanner.core.vision.PageQuad
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -110,9 +109,9 @@ fun PageEditorScreen(
     var isCropping by remember { mutableStateOf(false) }
     var editableQuad by remember { mutableStateOf<PageQuad?>(null) }
     var isBusy by remember { mutableStateOf(false) }
-    var rotationOffset by remember { mutableIntStateOf(0) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
+    val savedRotation = page?.rotationDegrees ?: 0
     val useOriginalSource = isCropping || showOriginal || page?.processedPath == null
     val displayPath = if (useOriginalSource) page?.originalPath else page?.processedPath
 
@@ -121,18 +120,21 @@ fun PageEditorScreen(
         displayPath,
         page?.processingStatus,
         useOriginalSource,
-        rotationOffset,
+        savedRotation,
         reloadTick
     ) {
         value = withContext(dispatchers.io) {
             val path = displayPath ?: return@withContext null
-            decodeExifUprightPreview(
-                path = path,
+            ExifBitmapDecoder.decodeUprightBounded(
+                file = File(path),
                 maxLongSide = 1280,
-                extraRotation = if (useOriginalSource) rotationOffset else 0
+                extraRotationDegrees = if (useOriginalSource) savedRotation else 0
             )?.asImageBitmap()
         }
     }
+
+    val canSplitSpread = (page?.isSpread == true) ||
+        ((page?.width ?: 0) > (page?.height ?: 1) * 1.15f)
 
     Scaffold(
         topBar = {
@@ -155,6 +157,25 @@ fun PageEditorScreen(
                 },
                 actions = {
                     if (activeTab == 0 && !isCropping) {
+                        if (canSplitSpread) {
+                            IconButton(onClick = {
+                                if (isBusy) return@IconButton
+                                scope.launch {
+                                    isBusy = true
+                                    try {
+                                        pipeline.splitSpreadPage(pageId)
+                                        reloadTick++
+                                        snackbarHost.showSnackbar("Split 2-page spread into Left & Right pages.")
+                                    } catch (e: Exception) {
+                                        snackbarHost.showSnackbar(e.message ?: "Could not split spread.")
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            }) {
+                                Icon(Icons.Default.CallSplit, contentDescription = "Split 2-page spread")
+                            }
+                        }
                         IconButton(onClick = {
                             val currentQuad = PageQuad.deserializeNormalized(page?.cornersNormalized)
                                 ?: PageQuad(
@@ -273,7 +294,7 @@ fun PageEditorScreen(
                                     scope.launch {
                                         isBusy = true
                                         try {
-                                            val detected = pipeline.autoDetectCorners(pageId, extraRotationDegrees = rotationOffset)
+                                            val detected = pipeline.autoDetectCorners(pageId, extraRotationDegrees = savedRotation)
                                             if (detected != null) {
                                                 editableQuad = detected
                                                 snackbarHost.showSnackbar("Auto-detected page edges.")
@@ -317,7 +338,7 @@ fun PageEditorScreen(
                                             pipeline.processPage(
                                                 pageId = pageId,
                                                 profile = activeProfile,
-                                                extraRotationDegrees = rotationOffset,
+                                                extraRotationDegrees = savedRotation,
                                                 conservativeMargin = 0f,
                                                 skipAutoRedetect = true
                                             )
@@ -355,7 +376,7 @@ fun PageEditorScreen(
                                                 pipeline.processPage(
                                                     pageId = pageId,
                                                     profile = profile,
-                                                    extraRotationDegrees = rotationOffset,
+                                                    extraRotationDegrees = savedRotation,
                                                     skipAutoRedetect = page?.processedPath != null
                                                 )
                                                 reloadTick++
@@ -399,14 +420,14 @@ fun PageEditorScreen(
                             OutlinedButton(
                                 onClick = {
                                     if (isBusy) return@OutlinedButton
-                                    rotationOffset = (rotationOffset + 90) % 360
+                                    val nextRotation = (savedRotation + 90) % 360
                                     scope.launch {
                                         isBusy = true
                                         try {
                                             pipeline.processPage(
                                                 pageId = pageId,
                                                 profile = activeProfile,
-                                                extraRotationDegrees = rotationOffset,
+                                                extraRotationDegrees = nextRotation,
                                                 skipAutoRedetect = false
                                             )
                                             reloadTick++
@@ -427,7 +448,6 @@ fun PageEditorScreen(
                             OutlinedButton(
                                 onClick = {
                                     if (isBusy) return@OutlinedButton
-                                    rotationOffset = 0
                                     scope.launch {
                                         isBusy = true
                                         try {
@@ -535,14 +555,6 @@ fun PageEditorScreen(
     }
 }
 
-/**
- * Interactive 4-corner + 4-edge-midpoint cropper with a floating 2.5x zoom loupe
- * so fingertips never block exact corner placement.
- *
- * activeHandle:
- *   0..3 = TL, TR, BR, BL corners
- *   4..7 = Top, Right, Bottom, Left edge midpoints
- */
 @Composable
 private fun DraggableCropOverlay(
     bitmap: ImageBitmap,
@@ -573,7 +585,6 @@ private fun DraggableCropOverlay(
                     var bestDist = Float.MAX_VALUE
                     allHandles.forEachIndexed { idx, p ->
                         val d = hypot(p.x - startOffset.x, p.y - startOffset.y)
-                        // Slightly prefer corners when equally close
                         val adjusted = if (idx < 4) d * 0.92f else d
                         if (adjusted < bestDist) {
                             bestDist = adjusted
@@ -641,7 +652,6 @@ private fun DraggableCropOverlay(
         drawPath(path, color = accent.copy(alpha = 0.14f))
         drawPath(path, color = accent, style = Stroke(width = 3.dp.toPx()))
 
-        // Edge midpoint handles
         for (e in 0 until 4) {
             val a = corners[e]
             val b = corners[(e + 1) % 4]
@@ -652,14 +662,12 @@ private fun DraggableCropOverlay(
             drawCircle(color = accent, radius = r, center = mid, style = Stroke(width = 2.5.dp.toPx()))
         }
 
-        // Corner handles
         corners.forEachIndexed { idx, pt ->
             val radius = if (idx == activeHandle) 15.dp.toPx() else 12.dp.toPx()
             drawCircle(color = accent, radius = radius, center = pt)
             drawCircle(color = Color.White, radius = radius, center = pt, style = Stroke(width = 3.dp.toPx()))
         }
 
-        // 2.5x Magnifier Loupe when dragging a corner handle
         if (activeHandle in 0..3) {
             val normPt = quad.points()[activeHandle]
             val screenPt = corners[activeHandle]
@@ -702,7 +710,6 @@ private fun DraggableCropOverlay(
                     ),
                     dstSize = IntSize((loupeRadius * 2).roundToInt(), (loupeRadius * 2).roundToInt())
                 )
-                // Crosshair inside loupe
                 val cross = 14.dp.toPx()
                 drawLine(
                     color = accent,
@@ -756,34 +763,6 @@ private fun computeFitRect(viewW: Float, viewH: Float, imgW: Int, imgH: Int): Fi
         width = drawW,
         height = drawH
     )
-}
-
-private fun decodeExifUprightPreview(path: String, maxLongSide: Int, extraRotation: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
-    val maxDim = max(bounds.outWidth, bounds.outHeight)
-    if (maxDim <= 0) return null
-    var sample = 1
-    while (maxDim / (sample * 2) >= maxLongSide) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val raw = BitmapFactory.decodeFile(path, opts) ?: return null
-
-    val exifDeg = runCatching {
-        when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
-            else -> 0
-        }
-    }.getOrDefault(0)
-
-    val totalRot = ((exifDeg + extraRotation) % 360 + 360) % 360
-    if (totalRot == 0) return raw
-
-    val matrix = Matrix().apply { postRotate(totalRot.toFloat()) }
-    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-    if (rotated !== raw) raw.recycle()
-    return rotated
 }
 
 private fun profileLabel(profile: EnhancementProfile): String = when (profile) {

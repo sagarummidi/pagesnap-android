@@ -477,7 +477,16 @@ fun CameraScannerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            if (pages.isEmpty()) {
+                                scope.launch {
+                                    runCatching { repository.deleteDocument(documentId) }
+                                    onBack()
+                                }
+                            } else {
+                                onBack()
+                            }
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.5f))
@@ -644,6 +653,7 @@ fun CameraScannerScreen(
                     // Finish & Page Count Button
                     Button(
                         onClick = { onFinishToReview(documentId) },
+                        enabled = pages.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF10B981),
                             contentColor = Color(0xFF042016)

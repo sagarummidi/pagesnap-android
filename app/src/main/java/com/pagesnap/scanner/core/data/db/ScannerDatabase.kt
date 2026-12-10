@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.pagesnap.scanner.core.common.ProcessingStage
 import com.pagesnap.scanner.core.data.model.EnhancementProfile
 import com.pagesnap.scanner.core.data.model.ExportFormat
@@ -36,7 +38,7 @@ class ScannerTypeConverters {
         OcrBlockEntity::class,
         ExportEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(ScannerTypeConverters::class)
@@ -49,12 +51,20 @@ abstract class ScannerDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "pagesnap_scanner.db"
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pages ADD COLUMN rotationDegrees INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): ScannerDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 ScannerDatabase::class.java,
                 DB_NAME
-            ).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build()
         }
     }
 }

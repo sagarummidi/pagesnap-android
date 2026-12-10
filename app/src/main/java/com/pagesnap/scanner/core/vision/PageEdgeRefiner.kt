@@ -11,20 +11,17 @@ import kotlin.math.roundToInt
 /**
  * High-precision conventional CV page cropper & line-intersection corner refiner (zero AI).
  *
- * 1. Post-capture RGB + Chroma + Multi-Channel Sobel detection at ~440px directly on the actual
- *    EXIF-upright captured/imported photo (eliminates shutter-lag & preview/capture FOV drift).
- * 2. Robust 4-Edge Trimmed Line Fitting + Line Intersection: samples 24 normal profiles along
- *    each side (skipping corner tips so rounded corners or fingers don't corrupt the crop),
- *    fits 4 straight lines via MAD-trimmed least squares, and intersects them for razor-sharp corners.
+ * Uses a 3-Cue strategy directly on the EXIF-upright captured/imported photo at ~440px:
+ *   - Cue A/B: Dual-Cue Edge-Enclosed + Biased Otsu on both Paper-Chroma and Luma maps.
+ *   - Cue C: Center-Seeded RGB Paper Region Grower (stops at RGB Sobel barriers & chroma jumps,
+ *            immune to bright lamps/curtains at the outer edges of the photo).
+ * All candidates are scored by RGB border gradient & convexity, then refined via
+ * Robust 4-Edge Trimmed Line Fitting + Line Intersection for razor-sharp corners.
  */
 object PageEdgeRefiner {
 
     private data class Line2D(val a: Float, val b: Float, val c: Float)
 
-    /**
-     * Runs high-resolution RGB+Chroma page detection and line-intersection refinement directly on
-     * an EXIF-upright [Bitmap]. Always deterministic and offline.
-     */
     fun detectAndRefineOnBitmap(
         bitmap: Bitmap,
         isSpread: Boolean = false,
@@ -69,7 +66,6 @@ object PageEdgeRefiner {
                 paperBytes[i] = paperScore.toByte()
             }
 
-            // Compute multi-channel RGB Sobel gradient magnitude (catches isoluminant color edges too)
             val rgbGrad = computeRgbSobelGradient(rArr, gArr, bArr, w, h)
             val smoothPaper = IntArray(n)
             applyBox3x3(paperBytes, smoothPaper, w, h)
@@ -77,34 +73,216 @@ object PageEdgeRefiner {
             val mode = if (isSpread) ScanMode.DOUBLE_PAGE_BOOK else ScanMode.SINGLE_PAGE
             val detector = YPlanePageDetector()
 
-            val detPaper = detector.detect(YFrame(w, h, paperBytes), mode, priorQuad)
-            val detLuma = detector.detect(YFrame(w, h, lumaBytes), mode, priorQuad)
+            val candidates = mutableListOf<PageQuad>()
+            detector.detect(YFrame(w, h, paperBytes), mode, priorQuad).quad?.let { candidates += it }
+            detector.detect(YFrame(w, h, lumaBytes), mode, priorQuad).quad?.let { candidates += it }
+            detectCenterSeededPaperQuad(rArr, gArr, bArr, rgbGrad, w, h, mode)?.let { candidates += it }
+            if (priorQuad != null && priorQuad.isConvex()) candidates += priorQuad
 
+            if (candidates.isEmpty()) return null
+
+            // Refine each candidate with 4-edge line intersection and score on the RGB gradient map
             var bestQuad: PageQuad? = null
-            var bestScore = 0f
-
-            if (detPaper.quad != null && detPaper.candidateScore >= bestScore) {
-                bestQuad = detPaper.quad
-                bestScore = detPaper.candidateScore
+            var bestScore = -1f
+            for (cand in candidates) {
+                val refined = refineQuadByLineIntersection(cand, rgbGrad, smoothPaper, w, h)
+                if (!refined.isConvex()) continue
+                val area = refined.areaRatio()
+                if (area < 0.10f || area > 0.96f) continue
+                val edgeScore = measureRgbBorderScore(rgbGrad, smoothPaper, w, h, refined)
+                val areaScore = (1f - abs(area - 0.52f) / 0.58f).coerceIn(0.25f, 1f)
+                val score = edgeScore * 0.68f + areaScore * 0.32f
+                if (score > bestScore) {
+                    bestScore = score
+                    bestQuad = refined
+                }
             }
-            if (detLuma.quad != null && detLuma.candidateScore > bestScore + 0.03f) {
-                bestQuad = detLuma.quad
-                bestScore = detLuma.candidateScore
-            }
 
-            // If we have a valid candidate, snap all 4 edges via robust line-fitting + intersection on the RGB gradient map
-            val baseQuad = bestQuad ?: priorQuad ?: return null
-            val refined = refineQuadByLineIntersection(
-                quad = baseQuad,
-                grad = rgbGrad,
-                smooth = smoothPaper,
-                w = w,
-                h = h
-            )
-            return if (refined.isConvex() && refined.areaRatio() >= 0.08f) refined else baseQuad
+            return bestQuad ?: candidates.first()
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
+    }
+
+    /**
+     * Cue C: Center-Seeded RGB Paper Region Grower.
+     * Samples the bright paper color inside the central 24% of the frame (ignoring dark printed ink),
+     * then grows outward while blocked by strong RGB Sobel edges and color jumps.
+     */
+    private fun detectCenterSeededPaperQuad(
+        rArr: IntArray,
+        gArr: IntArray,
+        bArr: IntArray,
+        rgbGrad: IntArray,
+        w: Int,
+        h: Int,
+        mode: ScanMode
+    ): PageQuad? {
+        val x0 = (w * 0.38f).toInt()
+        val x1 = (w * 0.62f).toInt()
+        val y0 = (h * 0.38f).toInt()
+        val y1 = (h * 0.62f).toInt()
+        val rSamples = mutableListOf<Int>()
+        val gSamples = mutableListOf<Int>()
+        val bSamples = mutableListOf<Int>()
+        for (y in y0..y1 step 2) {
+            val row = y * w
+            for (x in x0..x1 step 2) {
+                val idx = row + x
+                val lum = (77 * rArr[idx] + 150 * gArr[idx] + 29 * bArr[idx]) shr 8
+                if (lum >= 100) {
+                    rSamples += rArr[idx]
+                    gSamples += gArr[idx]
+                    bSamples += bArr[idx]
+                }
+            }
+        }
+        if (rSamples.size < 12) return null
+        rSamples.sort(); gSamples.sort(); bSamples.sort()
+        val p70 = (rSamples.size * 0.70f).toInt().coerceIn(0, rSamples.lastIndex)
+        val refR = rSamples[p70]
+        val refG = gSamples[p70]
+        val refB = bSamples[p70]
+
+        val n = w * h
+        val visited = ByteArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+
+        val colorTol = 46
+        val gradBarrier = 24
+
+        fun matchesPaper(idx: Int): Boolean {
+            if (rgbGrad[idx] >= gradBarrier) return false
+            val dr = abs(rArr[idx] - refR)
+            val dg = abs(gArr[idx] - refG)
+            val db = abs(bArr[idx] - refB)
+            return max(dr, max(dg, db)) <= colorTol
+        }
+
+        for (y in y0..y1) {
+            val row = y * w
+            for (x in x0..x1) {
+                val idx = row + x
+                if (visited[idx].toInt() == 0 && matchesPaper(idx)) {
+                    visited[idx] = 1
+                    queue[tail++] = idx
+                }
+            }
+        }
+        if (tail < 20) return null
+
+        var minSum = Int.MAX_VALUE; var maxSum = Int.MIN_VALUE
+        var minDiff = Int.MAX_VALUE; var maxDiff = Int.MIN_VALUE
+        var tlX = x0; var tlY = y0
+        var trX = x1; var trY = y0
+        var brX = x1; var brY = y1
+        var blX = x0; var blY = y1
+        var minX = w; var maxX = 0; var minY = h; var maxY = 0
+
+        while (head < tail) {
+            val cur = queue[head++]
+            val cx = cur % w
+            val cy = cur / w
+            if (cx < minX) minX = cx
+            if (cx > maxX) maxX = cx
+            if (cy < minY) minY = cy
+            if (cy > maxY) maxY = cy
+
+            val s = cx + cy
+            val d = cx - cy
+            if (s < minSum) { minSum = s; tlX = cx; tlY = cy }
+            if (s > maxSum) { maxSum = s; brX = cx; brY = cy }
+            if (d > maxDiff) { maxDiff = d; trX = cx; trY = cy }
+            if (d < minDiff) { minDiff = d; blX = cx; blY = cy }
+
+            if (cx > 1) {
+                val l = cur - 1
+                if (visited[l].toInt() == 0 && matchesPaper(l)) { visited[l] = 1; queue[tail++] = l }
+            }
+            if (cx < w - 2) {
+                val r = cur + 1
+                if (visited[r].toInt() == 0 && matchesPaper(r)) { visited[r] = 1; queue[tail++] = r }
+            }
+            if (cy > 1) {
+                val u = cur - w
+                if (visited[u].toInt() == 0 && matchesPaper(u)) { visited[u] = 1; queue[tail++] = u }
+            }
+            if (cy < h - 2) {
+                val dn = cur + w
+                if (visited[dn].toInt() == 0 && matchesPaper(dn)) { visited[dn] = 1; queue[tail++] = dn }
+            }
+        }
+
+        // Reject if region bled across 3+ image borders
+        var borders = 0
+        if (minX <= 2) borders++
+        if (maxX >= w - 3) borders++
+        if (minY <= 2) borders++
+        if (maxY >= h - 3) borders++
+        if (borders >= 3) return null
+
+        val quad = PageQuad(
+            topLeft = NormPoint(tlX.toFloat() / (w - 1), tlY.toFloat() / (h - 1)),
+            topRight = NormPoint(trX.toFloat() / (w - 1), trY.toFloat() / (h - 1)),
+            bottomRight = NormPoint(brX.toFloat() / (w - 1), brY.toFloat() / (h - 1)),
+            bottomLeft = NormPoint(blX.toFloat() / (w - 1), blY.toFloat() / (h - 1))
+        )
+        if (!quad.isConvex()) return null
+        val qArea = quad.areaRatio()
+        if (qArea < 0.12f || qArea > 0.93f) return null
+        val aspect = quad.aspectRatio(w.toFloat() / h.toFloat())
+        val aspectOk = if (mode == ScanMode.DOUBLE_PAGE_BOOK) aspect in 0.75f..2.7f else aspect in 0.42f..1.95f
+        return if (aspectOk) quad else null
+    }
+
+    private fun measureRgbBorderScore(
+        rgbGrad: IntArray,
+        smoothPaper: IntArray,
+        w: Int,
+        h: Int,
+        quad: PageQuad
+    ): Float {
+        val pts = quad.points()
+        val c = quad.center()
+        var scoreSum = 0f
+        var total = 0
+        for (e in 0 until 4) {
+            val a = pts[e]
+            val b = pts[(e + 1) % 4]
+            val dx = (b.x - a.x) * (w - 1)
+            val dy = (b.y - a.y) * (h - 1)
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            var nx = -dy / len
+            var ny = dx / len
+            val mx = ((a.x + b.x) * 0.5f - c.x) * (w - 1)
+            val my = ((a.y + b.y) * 0.5f - c.y) * (h - 1)
+            if (nx * mx + ny * my < 0f) { nx = -nx; ny = -ny }
+
+            for (s in 1..10) {
+                val t = 0.12f + 0.76f * (s / 11f)
+                val px = ((a.x + (b.x - a.x) * t) * (w - 1)).roundToInt().coerceIn(2, w - 3)
+                val py = ((a.y + (b.y - a.y) * t) * (h - 1)).roundToInt().coerceIn(2, h - 3)
+                var localMax = 0
+                for (oy in -1..1) {
+                    val row = (py + oy) * w
+                    for (ox in -1..1) {
+                        val g = rgbGrad[row + px + ox]
+                        if (g > localMax) localMax = g
+                    }
+                }
+                val inX = (px - nx * 3f).roundToInt().coerceIn(0, w - 1)
+                val inY = (py - ny * 3f).roundToInt().coerceIn(0, h - 1)
+                val outX = (px + nx * 3f).roundToInt().coerceIn(0, w - 1)
+                val outY = (py + ny * 3f).roundToInt().coerceIn(0, h - 1)
+                val outwardDrop = (smoothPaper[inY * w + inX] - smoothPaper[outY * w + outX]).coerceAtLeast(0)
+                val hit = if (localMax >= 16 || outwardDrop >= 18) 1f else 0f
+                scoreSum += hit
+                total++
+            }
+        }
+        return if (total == 0) 0f else scoreSum / total
     }
 
     /**
@@ -174,11 +352,9 @@ object PageEdgeRefiner {
         val len = hypot(dx, dy)
         if (len < 12f) return lineFromPoints(a, b)
 
-        // Unit tangent along edge
         val tx = dx / len
         val ty = dy / len
 
-        // Outward unit normal pointing away from quad centroid
         var nx = -ty
         var ny = tx
         val midX = (a.x + b.x) * 0.5f
@@ -194,7 +370,6 @@ object PageEdgeRefiner {
         var count = 0
 
         for (i in 0 until numSamples) {
-            // Skip outer 14% near corners so fingers, shadows, or rounded corners don't skew the line
             val t = 0.14f + 0.72f * (i.toFloat() / (numSamples - 1))
             val baseX = a.x + dx * t
             val baseY = a.y + dy * t
@@ -210,14 +385,12 @@ object PageEdgeRefiner {
                 val g = grad[py * w + px].toFloat()
                 if (g < 10f) continue
 
-                // Outward contrast bonus: paper (inward, s-2) is usually brighter than desk (outward, s+2)
                 val inX = (baseX + nx * (s - 2)).roundToInt().coerceIn(0, w - 1)
                 val inY = (baseY + ny * (s - 2)).roundToInt().coerceIn(0, h - 1)
                 val outX = (baseX + nx * (s + 2)).roundToInt().coerceIn(0, w - 1)
                 val outY = (baseY + ny * (s + 2)).roundToInt().coerceIn(0, h - 1)
                 val contrast = (smooth[inY * w + inX] - smooth[outY * w + outX]).coerceAtLeast(0).toFloat()
 
-                // Slight preference for boundaries near the initial contour so interior text doesn't hijack the edge
                 val distWeight = 1f - 0.18f * (abs(s).toFloat() / searchRadius.coerceAtLeast(1))
                 val score = (g + contrast * 0.45f) * distWeight
                 if (score > bestScore) {
@@ -235,14 +408,12 @@ object PageEdgeRefiner {
 
         if (count < 6) return lineFromPoints(a, b)
 
-        // Robust outlier rejection via median + MAD on normal offsets
         val sortedS = sampleS.copyOf(count).also { it.sort() }
         val medianS = sortedS[count / 2]
         val absDevs = FloatArray(count) { abs(sampleS[it] - medianS) }.also { it.sort() }
         val mad = absDevs[count / 2]
         val inlierTol = max(2.2f, mad * 2.5f)
 
-        // Fit s(u) = intercept + slope * u where u = t - 0.5f using inliers
         var sumU = 0.0
         var sumS = 0.0
         var sumUU = 0.0
@@ -266,7 +437,6 @@ object PageEdgeRefiner {
         val slope = if (abs(denom) > 1e-6) ((inliers * sumUS - sumU * sumS) / denom).toFloat() else 0f
         val intercept = ((sumS - slope * sumU) / inliers).toFloat()
 
-        // Clamp slope so noisy samples can't tilt an edge excessively
         val clampedSlope = slope.coerceIn(-len * 0.15f, len * 0.15f)
         val sStart = intercept + clampedSlope * (-0.5f)
         val sEnd = intercept + clampedSlope * (0.5f)

@@ -1,10 +1,10 @@
 package com.pagesnap.scanner.feature.review
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.pagesnap.scanner.core.common.DispatcherProvider
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.common.ProcessingStage
 import com.pagesnap.scanner.core.data.model.Page
 import com.pagesnap.scanner.core.data.model.ScanMode
@@ -78,6 +79,7 @@ import com.pagesnap.scanner.core.ocr.OcrPipeline
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,7 +182,6 @@ fun ReviewScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // Primary actions: Scan More, Import, Run OCR, Export
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -350,15 +351,33 @@ private fun PageThumbnailCard(
     onMoveRight: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val thumbPath = page.thumbnailPath ?: page.processedPath ?: page.originalPath
+    val fileStamp = remember(
+        thumbPath,
+        page.processingStatus,
+        page.cornersNormalized,
+        page.enhancementProfile,
+        page.rotationDegrees,
+        page.width,
+        page.height
+    ) {
+        runCatching { File(thumbPath).lastModified() }.getOrDefault(0L)
+    }
+
     val thumbBitmap by produceState<ImageBitmap?>(
         initialValue = null,
-        page.thumbnailPath,
-        page.processedPath,
-        page.processingStatus
+        thumbPath,
+        fileStamp,
+        page.processingStatus,
+        page.cornersNormalized,
+        page.enhancementProfile,
+        page.rotationDegrees
     ) {
         value = withContext(dispatchers.io) {
-            val path = page.thumbnailPath ?: page.processedPath ?: page.originalPath
-            BitmapFactory.decodeFile(path)?.asImageBitmap()
+            ExifBitmapDecoder.decodeUprightBounded(
+                file = File(thumbPath),
+                maxLongSide = 480
+            )?.asImageBitmap()
         }
     }
 
@@ -371,14 +390,15 @@ private fun PageThumbnailCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.75f),
+                    .aspectRatio(0.75f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbBitmap != null) {
                     Image(
                         bitmap = thumbBitmap!!,
                         contentDescription = "Page ${page.pageIndex + 1}",
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

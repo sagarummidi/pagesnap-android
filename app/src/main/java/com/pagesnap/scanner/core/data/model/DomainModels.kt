@@ -70,7 +70,8 @@ data class Page(
     val qualityFlags: Set<QualityFlag> = emptySet(),
     val isSpread: Boolean = false,
     val enhancementProfile: EnhancementProfile = EnhancementProfile.ORIGINAL_COLOR,
-    val cornersNormalized: String? = null
+    val cornersNormalized: String? = null,
+    val rotationDegrees: Int = 0
 )
 
 data class OcrBlock(

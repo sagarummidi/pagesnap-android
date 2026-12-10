@@ -44,8 +44,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +77,7 @@ fun HomeScreen(
     var searchQuery by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Document?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<Document?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -99,6 +100,7 @@ fun HomeScreen(
                 if (importedCount > 0) {
                     onOpenDocument(doc.id)
                 } else {
+                    repository.deleteDocument(doc.id)
                     snackbarHost.showSnackbar("No readable images were imported.")
                 }
             } catch (e: Exception) {
@@ -144,7 +146,6 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Primary Scan Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -241,12 +242,7 @@ fun HomeScreen(
                                 renameTarget = doc
                                 renameText = doc.title
                             },
-                            onDelete = {
-                                scope.launch {
-                                    repository.deleteDocument(doc.id)
-                                    snackbarHost.showSnackbar("Deleted document.")
-                                }
-                            }
+                            onDelete = { deleteTarget = doc }
                         )
                     }
                 }
@@ -279,6 +275,28 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete \"${target.title}\"?") },
+            text = { Text("This permanently deletes all ${target.pageCount} page(s) and OCR text in this document.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            repository.deleteDocument(target.id)
+                            snackbarHost.showSnackbar("Deleted \"${target.title}\".")
+                        }
+                        deleteTarget = null
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
             }
         )
     }

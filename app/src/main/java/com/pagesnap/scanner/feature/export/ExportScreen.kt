@@ -65,6 +65,7 @@ import com.pagesnap.scanner.core.export.DocumentExportManager
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.ExportOutcome
 import com.pagesnap.scanner.core.export.PaperSize
+import com.pagesnap.scanner.core.ocr.OcrPipeline
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,6 +78,7 @@ fun ExportScreen(
     documentId: String,
     repository: DocumentRepository,
     exportManager: DocumentExportManager,
+    ocrPipeline: OcrPipeline,
     dispatchers: DispatcherProvider,
     onBack: () -> Unit
 ) {
@@ -94,9 +96,9 @@ fun ExportScreen(
     var pageRangeText by remember { mutableStateOf("") }
     var includePageNumbers by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
+    var exportStatusLabel by remember { mutableStateOf("Building & Validating...") }
     var lastOutcome by remember { mutableStateOf<ExportOutcome?>(null) }
 
-    // Storage Access Framework (SAF) saver — zero broad storage permissions required
     val safSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { targetUri: Uri? ->
@@ -145,7 +147,6 @@ fun ExportScreen(
                 fontWeight = FontWeight.SemiBold
             )
 
-            // Format Selector
             Text("Format", style = MaterialTheme.typography.labelLarge)
             val formats = listOf(
                 ExportFormat.PDF_SEARCHABLE to "Searchable PDF",
@@ -165,7 +166,6 @@ fun ExportScreen(
                 }
             }
 
-            // Paper Size (for PDF/DOCX)
             if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
                 selectedFormat == ExportFormat.PDF_IMAGE ||
                 selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT
@@ -197,7 +197,6 @@ fun ExportScreen(
                 }
             }
 
-            // Collapsible Advanced Settings
             TextButton(onClick = { showAdvanced = !showAdvanced }) {
                 Icon(
                     imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -236,6 +235,24 @@ fun ExportScreen(
                     scope.launch {
                         isExporting = true
                         try {
+                            // Automatically run offline OCR first when exporting text-dependent formats
+                            val needsOcr = selectedFormat == ExportFormat.PDF_SEARCHABLE ||
+                                selectedFormat == ExportFormat.TXT ||
+                                selectedFormat == ExportFormat.MARKDOWN
+                            if (needsOcr) {
+                                val existingOcrPageIds = repository.getOcrBlocksForDocument(documentId)
+                                    .map { it.pageId }
+                                    .toSet()
+                                val missingOcrPages = pages.filter { it.id !in existingOcrPageIds }
+                                if (missingOcrPages.isNotEmpty()) {
+                                    exportStatusLabel = "Running on-device OCR (${missingOcrPages.size} page(s))..."
+                                    for (pg in missingOcrPages) {
+                                        runCatching { ocrPipeline.recognizePage(pg.id) }
+                                    }
+                                }
+                            }
+
+                            exportStatusLabel = "Building & Validating..."
                             val outcome = exportManager.exportDocument(
                                 documentId = documentId,
                                 options = ExportOptions(
@@ -262,10 +279,9 @@ fun ExportScreen(
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (isExporting) "Building & Validating..." else "Generate & Validate Export")
+                Text(if (isExporting) exportStatusLabel else "Generate & Validate Export")
             }
 
-            // Validated Export Result Card with Android Sharesheet + SAF Save
             lastOutcome?.let { outcome ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),

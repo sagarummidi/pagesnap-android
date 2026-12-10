@@ -1,8 +1,8 @@
 package com.pagesnap.scanner.core.export
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.pagesnap.scanner.core.common.AppError
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.data.model.Page
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -16,8 +16,7 @@ import kotlin.math.min
 
 /**
  * Generates a standards-compliant Original-Layout OOXML (.docx) file
- * embedding each scanned page image sized to the selected Word page dimensions.
- * Zero external Apache POI bloat; streams page-by-page.
+ * embedding each scanned page image upright and sized to the selected Word page dimensions.
  */
 object DocxExporter {
 
@@ -85,12 +84,17 @@ object DocxExporter {
                 val relId = "rId$pageNum"
                 val mediaName = "media/page_$pageNum.jpg"
 
+                val usingOriginal = page.processedPath == null
                 val srcFile = File(page.processedPath ?: page.originalPath)
                 if (!srcFile.exists() || srcFile.length() == 0L) {
                     throw AppError.EmptyOrCorruptImage("Missing page image for DOCX at index $idx.")
                 }
 
-                val (imgW, imgH, jpgBytes) = decodeAndCompressJpeg(srcFile, options.jpegQuality.coerceIn(50, 96))
+                val (imgW, imgH, jpgBytes) = decodeAndCompressJpeg(
+                    file = srcFile,
+                    quality = options.jpegQuality.coerceIn(50, 96),
+                    extraRotation = if (usingOriginal) page.rotationDegrees else 0
+                )
                 zip.putNextEntry(ZipEntry("word/$mediaName"))
                 zip.write(jpgBytes)
                 zip.closeEntry()
@@ -131,16 +135,11 @@ object DocxExporter {
         }
     }
 
-    private fun decodeAndCompressJpeg(file: File, quality: Int): Triple<Int, Int, ByteArray> {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val maxDim = max(bounds.outWidth, bounds.outHeight)
-        if (maxDim <= 0) throw AppError.EmptyOrCorruptImage("Corrupt image for DOCX export.")
-        var sample = 1
-        while (maxDim / (sample * 2) >= 2048) sample *= 2
-        val bmp = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample }
+    private fun decodeAndCompressJpeg(file: File, quality: Int, extraRotation: Int): Triple<Int, Int, ByteArray> {
+        val bmp = ExifBitmapDecoder.decodeUprightBounded(
+            file = file,
+            maxLongSide = 2048,
+            extraRotationDegrees = extraRotation
         ) ?: throw AppError.EmptyOrCorruptImage("Failed to decode bitmap for DOCX export.")
         return try {
             val baos = ByteArrayOutputStream()

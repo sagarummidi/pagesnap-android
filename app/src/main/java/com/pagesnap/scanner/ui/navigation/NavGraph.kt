@@ -114,6 +114,7 @@ fun PageSnapNavHost(container: AppContainer) {
                 documentId = docId,
                 repository = container.documentRepository,
                 exportManager = container.exportManager,
+                ocrPipeline = container.ocrPipeline,
                 dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() }
             )
