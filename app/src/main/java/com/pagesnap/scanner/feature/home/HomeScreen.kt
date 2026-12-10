@@ -3,6 +3,10 @@ package com.pagesnap.scanner.feature.home
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,16 +18,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Search
@@ -31,17 +40,14 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,25 +55,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pagesnap.scanner.core.common.DispatcherProvider
+import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.data.model.Document
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +96,7 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     repository: DocumentRepository,
+    dispatchers: DispatcherProvider,
     onStartScan: (documentId: String, mode: ScanMode) -> Unit,
     onOpenDocument: (documentId: String) -> Unit,
     onOpenSettings: () -> Unit
@@ -159,13 +180,62 @@ fun HomeScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
                 title = {
-                    Text(
-                        if (mergeMode) "Select Docs to Merge (${selectedForMerge.size})" else "PageSnap",
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (mergeMode) {
+                        Text(
+                            text = "Merge (${selectedForMerge.size} selected)",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(Color(0xFF0A4D3C), Color(0xFF10B981))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DocumentScanner,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "PageSnap",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = "Offline",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                 },
                 navigationIcon = {
                     if (mergeMode) {
@@ -196,7 +266,10 @@ fun HomeScreen(
         },
         bottomBar = {
             if (mergeMode) {
-                Surface(tonalElevation = 3.dp) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -225,9 +298,10 @@ fun HomeScreen(
                                 }
                             },
                             enabled = selectedForMerge.size >= 2 && !isImporting,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(52.dp)
                         ) {
                             Icon(Icons.Default.MergeType, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -247,134 +321,165 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!mergeMode) {
-                // Clean 3-button quick capture bar: Scan | Book | ID Card
+                // Signature Hero Scan Card
+                HeroScanCard(
+                    enabled = !isImporting,
+                    onClick = {
+                        scope.launch {
+                            val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+                            val doc = repository.createDraftDocument("Scan $stamp")
+                            onStartScan(doc.id, ScanMode.SINGLE_PAGE)
+                        }
+                    }
+                )
+
+                // 3 sleek studio action tiles: Book | ID Card | Import PDF
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
-                                val doc = repository.createDraftDocument("Scan $stamp")
-                                onStartScan(doc.id, ScanMode.SINGLE_PAGE)
-                            }
-                        },
+                    StudioQuickTile(
+                        icon = Icons.Default.Book,
+                        label = "Book",
+                        subtitle = "2-page split",
                         enabled = !isImporting,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(52.dp)
-                    ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Scan", maxLines = 1)
-                    }
-
-                    FilledTonalButton(
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
                                 val doc = repository.createDraftDocument("Book $stamp")
                                 onStartScan(doc.id, ScanMode.DOUBLE_PAGE_BOOK)
                             }
-                        },
-                        enabled = !isImporting,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                    ) {
-                        Icon(Icons.Default.Book, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Book", maxLines = 1)
-                    }
+                        }
+                    )
 
-                    FilledTonalButton(
+                    StudioQuickTile(
+                        icon = Icons.Default.Badge,
+                        label = "ID Card",
+                        subtitle = "Front + Back",
+                        enabled = !isImporting,
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
                                 val doc = repository.createDraftDocument("ID Card $stamp")
                                 onStartScan(doc.id, ScanMode.ID_CARD)
                             }
-                        },
-                        enabled = !isImporting,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1.05f)
-                            .height(52.dp)
-                    ) {
-                        Icon(Icons.Default.Badge, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("ID Card", maxLines = 1)
-                    }
-                }
+                        }
+                    )
 
-                OutlinedButton(
-                    onClick = {
-                        importPdfOrImagesLauncher.launch(arrayOf("application/pdf", "image/*"))
-                    },
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(importProgressText ?: "Import PDF or Images (Convert / Compress)")
+                    StudioQuickTile(
+                        icon = Icons.Default.UploadFile,
+                        label = "Import",
+                        subtitle = "PDF & Photos",
+                        enabled = !isImporting,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            importPdfOrImagesLauncher.launch(arrayOf("application/pdf", "image/*"))
+                        }
+                    )
                 }
             }
 
             if (isImporting) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = importProgressText ?: "Working...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+                }
             }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search titles or OCR text") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (documents.isNotEmpty()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search documents or OCR text") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
-            Text(
-                text = if (mergeMode) {
-                    "Tap 2 or more documents in the order you want to combine them"
-                } else {
-                    "Recent Documents (${filteredDocs.size})"
-                },
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (filteredDocs.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (mergeMode) {
+                        "Tap 2+ documents in merge order"
+                    } else {
+                        "Your Library"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!mergeMode && documents.isNotEmpty()) {
                     Text(
-                        text = if (documents.isEmpty()) {
-                            "No scans yet. Tap Scan, Book, ID Card, or Import PDF / Images to begin."
-                        } else {
-                            "No documents match \"$searchQuery\"."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "${filteredDocs.size} ${if (filteredDocs.size == 1) "file" else "files"}",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            if (filteredDocs.isEmpty()) {
+                EmptyLibraryState(
+                    isSearching = documents.isNotEmpty(),
+                    searchQuery = searchQuery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredDocs, key = { it.id }) { doc ->
                         val isSelected = doc.id in selectedForMerge
                         DocumentRowCard(
                             document = doc,
+                            repository = repository,
+                            dispatchers = dispatchers,
                             mergeMode = mergeMode,
                             selectedForMerge = isSelected,
                             onClick = {
@@ -453,8 +558,198 @@ fun HomeScreen(
 }
 
 @Composable
+private fun HeroScanCard(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = Color.Transparent,
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF0A4D3C), Color(0xFF0D7A5F), Color(0xFF109372))
+                )
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Scan Document",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Point & hold 1s for auto-capture",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.86f)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioQuickTile(
+    icon: ImageVector,
+    label: String,
+    subtitle: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibraryState(
+    isSearching: Boolean,
+    searchQuery: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isSearching) Icons.Default.Search else Icons.Default.DocumentScanner,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Text(
+                    text = if (isSearching) "No matching documents" else "Ready to scan",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (isSearching) {
+                        "No titles or recognized text match \"$searchQuery\"."
+                    } else {
+                        "Tap Scan Document above, capture a 2-page Book, scan an ID Card, or import any PDF."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DocumentRowCard(
     document: Document,
+    repository: DocumentRepository,
+    dispatchers: DispatcherProvider,
     mergeMode: Boolean,
     selectedForMerge: Boolean,
     onClick: () -> Unit,
@@ -462,56 +757,146 @@ private fun DocumentRowCard(
     onDelete: () -> Unit
 ) {
     val dateLabel = remember(document.updatedAtEpochMs) {
-        SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(document.updatedAtEpochMs))
+        SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(document.updatedAtEpochMs))
     }
-    Card(
+
+    val coverBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        document.id,
+        document.pageCount,
+        document.updatedAtEpochMs
+    ) {
+        value = withContext(dispatchers.io) {
+            val firstPage = runCatching { repository.getPages(document.id).firstOrNull() }.getOrNull()
+            val path = firstPage?.thumbnailPath ?: firstPage?.processedPath ?: firstPage?.originalPath
+            if (path.isNullOrBlank()) {
+                null
+            } else {
+                ExifBitmapDecoder.decodeUprightBounded(File(path), maxLongSide = 220)?.asImageBitmap()
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (selectedForMerge) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (selectedForMerge) 1.5.dp else 1.dp,
+            color = if (selectedForMerge) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selectedForMerge) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            }
-        )
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (mergeMode) {
                 Checkbox(checked = selectedForMerge, onCheckedChange = { onClick() })
-                Spacer(Modifier.width(6.dp))
-            } else {
-                Icon(
-                    imageVector = Icons.Default.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(4.dp))
             }
-            Column(modifier = Modifier.weight(1f)) {
+
+            // Live miniature Page-1 cover thumbnail
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(
+                        width = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(10.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap!!,
+                        contentDescription = "${document.title} cover",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     text = document.title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "${document.pageCount} page(s) · ${document.status.name} · $dateLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!mergeMode) {
-                IconButton(onClick = onRename) {
-                    Icon(Icons.Default.Edit, contentDescription = "Rename document")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "${document.pageCount} ${if (document.pageCount == 1) "page" else "pages"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete document")
+            }
+
+            if (!mergeMode) {
+                IconButton(
+                    onClick = onRename,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "Rename document",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete document",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }

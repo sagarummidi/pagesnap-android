@@ -4,8 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,8 +29,6 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -41,10 +42,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -136,9 +140,26 @@ fun ExportScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Export & Compress") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
+                title = {
+                    Column {
+                        Text(
+                            text = "Export & Compress",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${document?.title ?: "Document"} · ${pages.size} page(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -156,55 +177,60 @@ fun ExportScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = "${document?.title ?: "Document"} · ${pages.size} page(s)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Text("Format", style = MaterialTheme.typography.labelLarge)
-            val formats = listOf(
-                ExportFormat.PDF_SEARCHABLE to "Searchable PDF",
-                ExportFormat.PDF_IMAGE to "Image PDF",
-                ExportFormat.DOCX_ORIGINAL_LAYOUT to "DOCX",
-                ExportFormat.MARKDOWN to "Markdown",
-                ExportFormat.TXT to "Plain Text",
-                ExportFormat.IMAGES_JPG to "JPG Zip"
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(formats) { (fmt, label) ->
-                    FilterChip(
-                        selected = selectedFormat == fmt,
-                        onClick = { selectedFormat = fmt },
-                        label = { Text(label) }
-                    )
-                }
-            }
-
-            if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
-                selectedFormat == ExportFormat.PDF_IMAGE ||
-                selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT
-            ) {
-                Text("Paper Size", style = MaterialTheme.typography.labelLarge)
+            // Card 1: Format & Paper Size
+            StudioSectionCard(title = "Output Format") {
+                val formats = listOf(
+                    ExportFormat.PDF_SEARCHABLE to "Searchable PDF",
+                    ExportFormat.PDF_IMAGE to "Image PDF",
+                    ExportFormat.DOCX_ORIGINAL_LAYOUT to "DOCX",
+                    ExportFormat.MARKDOWN to "Markdown",
+                    ExportFormat.TXT to "Plain Text",
+                    ExportFormat.IMAGES_JPG to "JPG Zip"
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PaperSize.entries) { sz ->
+                    items(formats) { (fmt, label) ->
                         FilterChip(
-                            selected = selectedPaper == sz,
-                            onClick = { selectedPaper = sz },
-                            label = { Text(sz.label) }
+                            selected = selectedFormat == fmt,
+                            onClick = { selectedFormat = fmt },
+                            label = { Text(label) }
                         )
+                    }
+                }
+
+                if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
+                    selectedFormat == ExportFormat.PDF_IMAGE ||
+                    selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT
+                ) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Paper Size",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PaperSize.entries) { sz ->
+                            FilterChip(
+                                selected = selectedPaper == sz,
+                                onClick = { selectedPaper = sz },
+                                label = { Text(sz.label) }
+                            )
+                        }
                     }
                 }
             }
 
+            // Card 2: Compression & Exact Target Size
             if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
                 selectedFormat == ExportFormat.PDF_IMAGE ||
                 selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT ||
                 selectedFormat == ExportFormat.IMAGES_JPG
             ) {
-                // Exact Target Size (KB) for exam & govt forms
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Fit Under Size Limit (Optional)", style = MaterialTheme.typography.labelLarge)
+                StudioSectionCard(title = "File Size & Compression") {
+                    Text(
+                        "Fit Under Limit (Optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     val targetOptions: List<Pair<Int?, String>> = listOf(
                         null to "Auto",
                         100 to "≤ 100 KB",
@@ -224,7 +250,12 @@ fun ExportScreen(
                     }
 
                     if (selectedTargetKb == null) {
-                        Text("Size Compression", style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Quality Preset",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(CompressionPreset.entries) { preset ->
                                 FilterChip(
@@ -256,79 +287,110 @@ fun ExportScreen(
                     }
                 }
 
-                // 1-Tap Privacy Watermark (off by default for clean UI)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Privacy Watermark", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            text = "Stamp purpose & date when sharing IDs or documents",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                // Card 3: Privacy Watermark
+                StudioSectionCard(title = "Privacy Protection") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Privacy Watermark", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Stamp purpose & date when sharing IDs or KYC copies",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = watermarkEnabled, onCheckedChange = { watermarkEnabled = it })
+                    }
+
+                    if (watermarkEnabled) {
+                        val wmPresets = listOf(
+                            "FOR KYC ONLY · $todayShort" to "KYC Only",
+                            "FOR BANK USE ONLY · $todayShort" to "Bank Use",
+                            "SELF ATTESTED · $todayShort" to "Self Attested",
+                            "CONFIDENTIAL · $todayShort" to "Confidential"
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(wmPresets) { (fullText, shortLabel) ->
+                                FilterChip(
+                                    selected = watermarkText == fullText,
+                                    onClick = { watermarkText = fullText },
+                                    label = { Text(shortLabel) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = watermarkText,
+                            onValueChange = { watermarkText = it },
+                            label = { Text("Watermark text") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    Switch(checked = watermarkEnabled, onCheckedChange = { watermarkEnabled = it })
                 }
+            }
 
-                if (watermarkEnabled) {
-                    val wmPresets = listOf(
-                        "FOR KYC ONLY · $todayShort" to "KYC Only",
-                        "FOR BANK USE ONLY · $todayShort" to "Bank Use",
-                        "SELF ATTESTED · $todayShort" to "Self Attested",
-                        "CONFIDENTIAL · $todayShort" to "Confidential"
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(wmPresets) { (fullText, shortLabel) ->
-                            FilterChip(
-                                selected = watermarkText == fullText,
-                                onClick = { watermarkText = fullText },
-                                label = { Text(shortLabel) }
+            // Collapsible Advanced Options
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    TextButton(
+                        onClick = { showAdvanced = !showAdvanced },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Advanced Settings", style = MaterialTheme.typography.labelLarge)
+                            Icon(
+                                imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = watermarkText,
-                        onValueChange = { watermarkText = it },
-                        label = { Text("Watermark text") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
 
-            TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                Icon(
-                    imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null
-                )
-                Spacer(Modifier.width(4.dp))
-                Text("Advanced Settings")
-            }
-
-            if (showAdvanced) {
-                OutlinedTextField(
-                    value = pageRangeText,
-                    onValueChange = { pageRangeText = it },
-                    label = { Text("Page range (blank = all, e.g. 1-5, 8)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (selectedFormat == ExportFormat.PDF_IMAGE || selectedFormat == ExportFormat.PDF_SEARCHABLE) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = includePageNumbers,
-                            onCheckedChange = { includePageNumbers = it }
-                        )
-                        Text("Include page numbers at bottom")
+                    if (showAdvanced) {
+                        Column(
+                            modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = pageRangeText,
+                                onValueChange = { pageRangeText = it },
+                                label = { Text("Page range (blank = all, e.g. 1-5, 8)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (selectedFormat == ExportFormat.PDF_IMAGE || selectedFormat == ExportFormat.PDF_SEARCHABLE) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = includePageNumbers,
+                                        onCheckedChange = { includePageNumbers = it }
+                                    )
+                                    Text("Include page numbers at bottom", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if (isExporting) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                )
             }
 
             Button(
@@ -382,9 +444,10 @@ fun ExportScreen(
                     }
                 },
                 enabled = pages.isNotEmpty() && !isExporting,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(54.dp)
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -392,8 +455,10 @@ fun ExportScreen(
             }
 
             lastOutcome?.let { outcome ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -405,7 +470,7 @@ fun ExportScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Export Verified", style = MaterialTheme.typography.titleMedium)
+                            Text("Export Verified", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         Text(
                             text = "${outcome.fileName}\n${outcome.pageCountIncluded} page(s) · ${formatBytes(outcome.byteSize)}" +
@@ -432,6 +497,7 @@ fun ExportScreen(
                                     }
                                     context.startActivity(Intent.createChooser(intent, "Share ${outcome.fileName}"))
                                 },
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null)
@@ -441,6 +507,7 @@ fun ExportScreen(
 
                             OutlinedButton(
                                 onClick = { safSaveLauncher.launch(outcome.fileName) },
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.SaveAlt, contentDescription = null)
@@ -451,6 +518,32 @@ fun ExportScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StudioSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            content()
         }
     }
 }

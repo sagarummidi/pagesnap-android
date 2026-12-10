@@ -11,21 +11,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.pagesnap.scanner.ui.navigation.PageSnapNavHost
+import com.pagesnap.scanner.ui.theme.AppThemeMode
 import com.pagesnap.scanner.ui.theme.PageSnapTheme
+import com.pagesnap.scanner.ui.theme.ThemePreferenceStore
 
 class MainActivity : ComponentActivity() {
 
     private var pendingSharedUris by mutableStateOf<List<Uri>>(emptyList())
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        themeMode = ThemePreferenceStore.load(this)
         pendingSharedUris = extractSharedUris(intent)
         val container = (application as PageSnapApp).container
         setContent {
-            PageSnapTheme {
+            PageSnapTheme(themeMode = themeMode) {
                 PageSnapNavHost(
                     container = container,
+                    themeMode = themeMode,
+                    onThemeModeChange = { next ->
+                        themeMode = next
+                        ThemePreferenceStore.save(this, next)
+                    },
                     incomingSharedUris = pendingSharedUris,
                     onConsumeSharedUris = { pendingSharedUris = emptyList() }
                 )

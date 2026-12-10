@@ -18,6 +18,7 @@ import com.pagesnap.scanner.feature.home.HomeScreen
 import com.pagesnap.scanner.feature.review.ReviewScreen
 import com.pagesnap.scanner.feature.scanner.CameraScannerScreen
 import com.pagesnap.scanner.feature.settings.SettingsScreen
+import com.pagesnap.scanner.ui.theme.AppThemeMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,6 +42,8 @@ object Routes {
 @Composable
 fun PageSnapNavHost(
     container: AppContainer,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    onThemeModeChange: (AppThemeMode) -> Unit = {},
     incomingSharedUris: List<Uri> = emptyList(),
     onConsumeSharedUris: () -> Unit = {}
 ) {
@@ -90,6 +93,7 @@ fun PageSnapNavHost(
         composable(Routes.HOME) {
             HomeScreen(
                 repository = container.documentRepository,
+                dispatchers = container.dispatchers,
                 onStartScan = { docId, mode ->
                     navController.navigate(Routes.scan(docId, mode))
                 },
@@ -158,6 +162,7 @@ fun PageSnapNavHost(
                 repository = container.documentRepository,
                 pipeline = container.pageProcessingPipeline,
                 ocrPipeline = container.ocrPipeline,
+                exportManager = container.exportManager,
                 dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() },
                 onScanMorePages = { id, mode -> navController.navigate(Routes.scan(id, mode)) },
@@ -202,6 +207,8 @@ fun PageSnapNavHost(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 storage = container.storage,
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
                 onBack = { navController.popBackStack() }
             )
         }
