@@ -1,0 +1,345 @@
+package com.pagesnap.scanner.feature.export
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.pagesnap.scanner.core.common.DispatcherProvider
+import com.pagesnap.scanner.core.data.model.ExportFormat
+import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.export.DocumentExportManager
+import com.pagesnap.scanner.core.export.ExportOptions
+import com.pagesnap.scanner.core.export.ExportOutcome
+import com.pagesnap.scanner.core.export.PaperSize
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExportScreen(
+    documentId: String,
+    repository: DocumentRepository,
+    exportManager: DocumentExportManager,
+    dispatchers: DispatcherProvider,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHost = remember { SnackbarHostState() }
+
+    val document by repository.observeDocument(documentId).collectAsState(initial = null)
+    val pages by repository.observePages(documentId).collectAsState(initial = emptyList())
+
+    var selectedFormat by remember { mutableStateOf(ExportFormat.PDF_SEARCHABLE) }
+    var selectedPaper by remember { mutableStateOf(PaperSize.A4) }
+    var jpegQuality by remember { mutableFloatStateOf(85f) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var pageRangeText by remember { mutableStateOf("") }
+    var includePageNumbers by remember { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
+    var lastOutcome by remember { mutableStateOf<ExportOutcome?>(null) }
+
+    // Storage Access Framework (SAF) saver — zero broad storage permissions required
+    val safSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { targetUri: Uri? ->
+        val outcome = lastOutcome ?: return@rememberLauncherForActivityResult
+        if (targetUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                withContext(dispatchers.io) {
+                    val src = File(outcome.record.filePath)
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        FileInputStream(src).use { input -> input.copyTo(out) }
+                        out.flush()
+                    }
+                }
+                snackbarHost.showSnackbar("Saved ${outcome.fileName} to selected folder.")
+            } catch (e: Exception) {
+                snackbarHost.showSnackbar("Could not write to chosen destination.")
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Export Document") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHost) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "${document?.title ?: "Document"} · ${pages.size} page(s)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Format Selector
+            Text("Format", style = MaterialTheme.typography.labelLarge)
+            val formats = listOf(
+                ExportFormat.PDF_SEARCHABLE to "Searchable PDF",
+                ExportFormat.PDF_IMAGE to "Image PDF",
+                ExportFormat.DOCX_ORIGINAL_LAYOUT to "DOCX",
+                ExportFormat.MARKDOWN to "Markdown",
+                ExportFormat.TXT to "Plain Text",
+                ExportFormat.IMAGES_JPG to "JPG Zip"
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(formats) { (fmt, label) ->
+                    FilterChip(
+                        selected = selectedFormat == fmt,
+                        onClick = { selectedFormat = fmt },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            // Paper Size (for PDF/DOCX)
+            if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
+                selectedFormat == ExportFormat.PDF_IMAGE ||
+                selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT
+            ) {
+                Text("Paper Size", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PaperSize.entries) { sz ->
+                        FilterChip(
+                            selected = selectedPaper == sz,
+                            onClick = { selectedPaper = sz },
+                            label = { Text(sz.label) }
+                        )
+                    }
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Image Quality", style = MaterialTheme.typography.labelLarge)
+                        Text("${jpegQuality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Slider(
+                        value = jpegQuality,
+                        onValueChange = { jpegQuality = it },
+                        valueRange = 55f..95f
+                    )
+                }
+            }
+
+            // Collapsible Advanced Settings
+            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Advanced Settings")
+            }
+
+            if (showAdvanced) {
+                OutlinedTextField(
+                    value = pageRangeText,
+                    onValueChange = { pageRangeText = it },
+                    label = { Text("Page range (blank = all, e.g. 1-5, 8)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (selectedFormat == ExportFormat.PDF_IMAGE || selectedFormat == ExportFormat.PDF_SEARCHABLE) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = includePageNumbers,
+                            onCheckedChange = { includePageNumbers = it }
+                        )
+                        Text("Include page numbers at bottom")
+                    }
+                }
+            }
+
+            if (isExporting) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            Button(
+                onClick = {
+                    if (isExporting || pages.isEmpty()) return@Button
+                    scope.launch {
+                        isExporting = true
+                        try {
+                            val outcome = exportManager.exportDocument(
+                                documentId = documentId,
+                                options = ExportOptions(
+                                    format = selectedFormat,
+                                    paperSize = selectedPaper,
+                                    jpegQuality = jpegQuality.roundToInt(),
+                                    includePageNumbers = includePageNumbers,
+                                    pageRangeText = pageRangeText
+                                )
+                            )
+                            lastOutcome = outcome
+                            snackbarHost.showSnackbar("Validated ${outcome.fileName} (${formatBytes(outcome.byteSize)}).")
+                        } catch (e: Exception) {
+                            snackbarHost.showSnackbar(e.message ?: "Export failed — you can retry without rescanning.")
+                        } finally {
+                            isExporting = false
+                        }
+                    }
+                },
+                enabled = pages.isNotEmpty() && !isExporting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Icon(Icons.Default.FileDownload, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (isExporting) "Building & Validating..." else "Generate & Validate Export")
+            }
+
+            // Validated Export Result Card with Android Sharesheet + SAF Save
+            lastOutcome?.let { outcome ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Export Verified", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = "${outcome.fileName}\n${outcome.pageCountIncluded} page(s) · ${formatBytes(outcome.byteSize)}" +
+                                if (outcome.hasSearchableTextLayer) " · Searchable OCR text layer" else "",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val file = File(outcome.record.filePath)
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file
+                                    )
+                                    val mime = mimeTypeFor(outcome.record.format)
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = mime
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Share ${outcome.fileName}"))
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share")
+                            }
+
+                            OutlinedButton(
+                                onClick = { safSaveLauncher.launch(outcome.fileName) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.SaveAlt, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save As")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun mimeTypeFor(format: ExportFormat): String = when (format) {
+    ExportFormat.PDF_IMAGE, ExportFormat.PDF_SEARCHABLE -> "application/pdf"
+    ExportFormat.DOCX_ORIGINAL_LAYOUT -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ExportFormat.TXT -> "text/plain"
+    ExportFormat.MARKDOWN -> "text/markdown"
+    ExportFormat.IMAGES_JPG -> "application/zip"
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format("%.2f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format("%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}

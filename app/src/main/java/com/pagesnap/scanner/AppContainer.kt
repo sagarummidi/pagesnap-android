@@ -10,6 +10,7 @@ import com.pagesnap.scanner.core.storage.FileSystemPageStorage
 import com.pagesnap.scanner.core.storage.PageFileStorage
 import com.pagesnap.scanner.core.ocr.MlKitOcrEngine
 import com.pagesnap.scanner.core.ocr.OcrEngine
+import com.pagesnap.scanner.core.export.DocumentExportManager
 import com.pagesnap.scanner.core.ocr.OcrPipeline
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 
@@ -37,6 +38,12 @@ class AppContainer(context: Context) {
     val ocrPipeline: OcrPipeline = OcrPipeline(
         engine = ocrEngine,
         repository = documentRepository,
+        dispatchers = dispatchers
+    )
+    val exportManager: DocumentExportManager = DocumentExportManager(
+        rootDir = context.filesDir,
+        repository = documentRepository,
+        storage = storage,
         dispatchers = dispatchers
     )
 }

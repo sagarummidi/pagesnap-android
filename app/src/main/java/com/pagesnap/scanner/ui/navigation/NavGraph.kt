@@ -9,7 +9,7 @@ import androidx.navigation.navArgument
 import com.pagesnap.scanner.AppContainer
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.feature.editor.PageEditorScreen
-import com.pagesnap.scanner.feature.export.ExportPlaceholderScreen
+import com.pagesnap.scanner.feature.export.ExportScreen
 import com.pagesnap.scanner.feature.home.HomeScreen
 import com.pagesnap.scanner.feature.review.ReviewScreen
 import com.pagesnap.scanner.feature.scanner.CameraScannerScreen
@@ -110,9 +110,11 @@ fun PageSnapNavHost(container: AppContainer) {
             arguments = listOf(navArgument("docId") { type = NavType.StringType })
         ) { entry ->
             val docId = entry.arguments?.getString("docId").orEmpty()
-            ExportPlaceholderScreen(
+            ExportScreen(
                 documentId = docId,
                 repository = container.documentRepository,
+                exportManager = container.exportManager,
+                dispatchers = container.dispatchers,
                 onBack = { navController.popBackStack() }
             )
         }
