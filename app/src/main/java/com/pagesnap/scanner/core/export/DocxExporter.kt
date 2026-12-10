@@ -92,9 +92,10 @@ object DocxExporter {
 
                 val (imgW, imgH, jpgBytes) = decodeAndCompressJpeg(
                     file = srcFile,
-                    maxLongSide = options.maxLongSidePx.coerceIn(640, 2400),
-                    quality = options.jpegQuality.coerceIn(35, 96),
-                    extraRotation = if (usingOriginal) page.rotationDegrees else 0
+                    maxLongSide = options.maxLongSidePx.coerceIn(420, 2400),
+                    quality = options.jpegQuality.coerceIn(18, 96),
+                    extraRotation = if (usingOriginal) page.rotationDegrees else 0,
+                    watermarkText = options.watermarkText
                 )
                 zip.putNextEntry(ZipEntry("word/$mediaName"))
                 zip.write(jpgBytes)
@@ -140,7 +141,8 @@ object DocxExporter {
         file: File,
         maxLongSide: Int,
         quality: Int,
-        extraRotation: Int
+        extraRotation: Int,
+        watermarkText: String?
     ): Triple<Int, Int, ByteArray> {
         val raw = ExifBitmapDecoder.decodeUprightBounded(
             file = file,
@@ -156,12 +158,17 @@ object DocxExporter {
         } else {
             raw
         }
+        val finalBmp = if (!watermarkText.isNullOrBlank()) {
+            WatermarkRenderer.applyDiagonalWatermark(bmp, watermarkText).also { if (it !== bmp) bmp.recycle() }
+        } else {
+            bmp
+        }
         return try {
             val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            Triple(bmp.width, bmp.height, baos.toByteArray())
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            Triple(finalBmp.width, finalBmp.height, baos.toByteArray())
         } finally {
-            bmp.recycle()
+            finalBmp.recycle()
         }
     }
 }

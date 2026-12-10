@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
@@ -30,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -41,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -82,6 +87,11 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<Document?>(null) }
     var isImporting by remember { mutableStateOf(false) }
     var importProgressText by remember { mutableStateOf<String?>(null) }
+
+    // Clean, opt-in Merge mode (zero clutter until tapped)
+    var mergeMode by remember { mutableStateOf(false) }
+    var selectedForMerge by remember { mutableStateOf<List<String>>(emptyList()) }
+
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -151,13 +161,81 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("PageSnap", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (mergeMode) "Select Docs to Merge (${selectedForMerge.size})" else "PageSnap",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                navigationIcon = {
+                    if (mergeMode) {
+                        IconButton(onClick = {
+                            mergeMode = false
+                            selectedForMerge = emptyList()
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel merge")
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Open settings")
+                    if (!mergeMode && documents.size >= 2) {
+                        IconButton(onClick = {
+                            mergeMode = true
+                            selectedForMerge = emptyList()
+                        }) {
+                            Icon(Icons.Default.MergeType, contentDescription = "Merge documents")
+                        }
+                    }
+                    if (!mergeMode) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Default.Settings, contentDescription = "Open settings")
+                        }
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (mergeMode) {
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (selectedForMerge.size < 2 || isImporting) return@Button
+                                scope.launch {
+                                    isImporting = true
+                                    try {
+                                        val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+                                        val merged = repository.mergeDocuments(
+                                            documentIds = selectedForMerge,
+                                            mergedTitle = "Merged $stamp"
+                                        )
+                                        mergeMode = false
+                                        selectedForMerge = emptyList()
+                                        onOpenDocument(merged.id)
+                                    } catch (e: Exception) {
+                                        snackbarHost.showSnackbar(e.message ?: "Could not merge documents.")
+                                    } finally {
+                                        isImporting = false
+                                    }
+                                }
+                            },
+                            enabled = selectedForMerge.size >= 2 && !isImporting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                        ) {
+                            Icon(Icons.Default.MergeType, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Merge ${selectedForMerge.size} Documents into One")
+                        }
+                    }
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHost) }
     ) { padding ->
@@ -168,59 +246,83 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
+            if (!mergeMode) {
+                // Clean 3-button quick capture bar: Scan | Book | ID Card
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+                                val doc = repository.createDraftDocument("Scan $stamp")
+                                onStartScan(doc.id, ScanMode.SINGLE_PAGE)
+                            }
+                        },
+                        enabled = !isImporting,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan", maxLines = 1)
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+                                val doc = repository.createDraftDocument("Book $stamp")
+                                onStartScan(doc.id, ScanMode.DOUBLE_PAGE_BOOK)
+                            }
+                        },
+                        enabled = !isImporting,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.Book, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Book", maxLines = 1)
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+                                val doc = repository.createDraftDocument("ID Card $stamp")
+                                onStartScan(doc.id, ScanMode.ID_CARD)
+                            }
+                        },
+                        enabled = !isImporting,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("ID Card", maxLines = 1)
+                    }
+                }
+
+                OutlinedButton(
                     onClick = {
-                        scope.launch {
-                            val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
-                            val doc = repository.createDraftDocument("Scan $stamp")
-                            onStartScan(doc.id, ScanMode.SINGLE_PAGE)
-                        }
+                        importPdfOrImagesLauncher.launch(arrayOf("application/pdf", "image/*"))
                     },
                     enabled = !isImporting,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null)
+                    Icon(Icons.Default.UploadFile, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Scan")
+                    Text(importProgressText ?: "Import PDF or Images (Convert / Compress)")
                 }
-
-                FilledTonalButton(
-                    onClick = {
-                        scope.launch {
-                            val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
-                            val doc = repository.createDraftDocument("Book $stamp")
-                            onStartScan(doc.id, ScanMode.DOUBLE_PAGE_BOOK)
-                        }
-                    },
-                    enabled = !isImporting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                ) {
-                    Icon(Icons.Default.Book, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Scan Book")
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    importPdfOrImagesLauncher.launch(arrayOf("application/pdf", "image/*"))
-                },
-                enabled = !isImporting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Icon(Icons.Default.UploadFile, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(importProgressText ?: "Import PDF or Images (Convert / Compress)")
             }
 
             if (isImporting) {
@@ -237,7 +339,11 @@ fun HomeScreen(
             )
 
             Text(
-                text = "Recent Documents (${filteredDocs.size})",
+                text = if (mergeMode) {
+                    "Tap 2 or more documents in the order you want to combine them"
+                } else {
+                    "Recent Documents (${filteredDocs.size})"
+                },
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -251,7 +357,7 @@ fun HomeScreen(
                 ) {
                     Text(
                         text = if (documents.isEmpty()) {
-                            "No scans yet. Tap Scan, Scan Book, or Import PDF / Images to begin."
+                            "No scans yet. Tap Scan, Book, ID Card, or Import PDF / Images to begin."
                         } else {
                             "No documents match \"$searchQuery\"."
                         },
@@ -266,9 +372,22 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredDocs, key = { it.id }) { doc ->
+                        val isSelected = doc.id in selectedForMerge
                         DocumentRowCard(
                             document = doc,
-                            onClick = { onOpenDocument(doc.id) },
+                            mergeMode = mergeMode,
+                            selectedForMerge = isSelected,
+                            onClick = {
+                                if (mergeMode) {
+                                    selectedForMerge = if (isSelected) {
+                                        selectedForMerge - doc.id
+                                    } else {
+                                        selectedForMerge + doc.id
+                                    }
+                                } else {
+                                    onOpenDocument(doc.id)
+                                }
+                            },
                             onRename = {
                                 renameTarget = doc
                                 renameText = doc.title
@@ -336,6 +455,8 @@ fun HomeScreen(
 @Composable
 private fun DocumentRowCard(
     document: Document,
+    mergeMode: Boolean,
+    selectedForMerge: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
@@ -347,7 +468,13 @@ private fun DocumentRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+        colors = CardDefaults.cardColors(
+            containerColor = if (selectedForMerge) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            }
+        )
     ) {
         Row(
             modifier = Modifier
@@ -355,12 +482,17 @@ private fun DocumentRowCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Default.Description,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
+            if (mergeMode) {
+                Checkbox(checked = selectedForMerge, onCheckedChange = { onClick() })
+                Spacer(Modifier.width(6.dp))
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = document.title,
@@ -374,11 +506,13 @@ private fun DocumentRowCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onRename) {
-                Icon(Icons.Default.Edit, contentDescription = "Rename document")
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete document")
+            if (!mergeMode) {
+                IconButton(onClick = onRename) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename document")
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete document")
+                }
             }
         }
     }

@@ -98,7 +98,9 @@ import com.pagesnap.scanner.core.common.ErrorCode
 import com.pagesnap.scanner.core.common.SafeLogger
 import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
+import com.pagesnap.scanner.core.vision.IdCardComposer
 import com.pagesnap.scanner.core.vision.PageQuad
+import java.io.ByteArrayInputStream
 import com.pagesnap.scanner.core.vision.YPlanePageDetector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,6 +134,7 @@ fun CameraScannerScreen(
     var hasFlashUnit by remember { mutableStateOf(false) }
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var idCardFrontFile by remember { mutableStateOf<File?>(null) }
     var analysisMs by remember { mutableFloatStateOf(0f) }
     var analysisFrameWidth by remember { mutableIntStateOf(3) }
     var analysisFrameHeight by remember { mutableIntStateOf(4) }
@@ -221,6 +224,7 @@ fun CameraScannerScreen(
         onDispose {
             analysisExecutor.shutdown()
             captureExecutor.shutdown()
+            idCardFrontFile?.delete()
         }
     }
 
@@ -252,6 +256,40 @@ fun CameraScannerScreen(
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     scope.launch {
                         try {
+                            if (currentMode == ScanMode.ID_CARD && replacePageId == null) {
+                                val existingFront = idCardFrontFile
+                                if (existingFront == null) {
+                                    // Step 1/2: Save Front side and prompt to flip for Back side
+                                    idCardFrontFile = tmpFile
+                                    showShutterFlash = true
+                                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
+                                    captureInFlight.set(false)
+                                    controller.onCaptureCompleted(snapshotHash, System.currentTimeMillis())
+                                    snackbarHost.showSnackbar("Front captured! Now flip ID card and hold for Back.")
+                                    return@launch
+                                } else {
+                                    // Step 2/2: Stitch Front + Back onto a single crisp A4 page
+                                    val a4Bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        IdCardComposer.composeFrontAndBackToA4Jpeg(existingFront, tmpFile)
+                                    }
+                                    existingFront.delete()
+                                    tmpFile.delete()
+                                    idCardFrontFile = null
+                                    repository.importOriginalPage(
+                                        documentId = documentId,
+                                        inputStream = ByteArrayInputStream(a4Bytes),
+                                        isSpread = false,
+                                        cornersNormalized = PageQuad.fullFrame().serializeNormalized()
+                                    )
+                                    showShutterFlash = true
+                                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
+                                    captureInFlight.set(false)
+                                    controller.onCaptureCompleted(snapshotHash, System.currentTimeMillis())
+                                    delay(160)
+                                    onFinishToReview(documentId)
+                                    return@launch
+                                }
+                            }
                             FileInputStream(tmpFile).use { fis ->
                                 if (replacePageId != null) {
                                     repository.replaceOriginalPage(
@@ -535,12 +573,17 @@ fun CameraScannerScreen(
                             ModeChip(
                                 label = "1-Page",
                                 selected = scanMode == ScanMode.SINGLE_PAGE,
-                                onClick = { scanMode = ScanMode.SINGLE_PAGE }
+                                onClick = { scanMode = ScanMode.SINGLE_PAGE; idCardFrontFile?.delete(); idCardFrontFile = null }
                             )
                             ModeChip(
-                                label = "2-Page Book",
+                                label = "Book",
                                 selected = scanMode == ScanMode.DOUBLE_PAGE_BOOK,
-                                onClick = { scanMode = ScanMode.DOUBLE_PAGE_BOOK }
+                                onClick = { scanMode = ScanMode.DOUBLE_PAGE_BOOK; idCardFrontFile?.delete(); idCardFrontFile = null }
+                            )
+                            ModeChip(
+                                label = "ID Card",
+                                selected = scanMode == ScanMode.ID_CARD,
+                                onClick = { scanMode = ScanMode.ID_CARD }
                             )
                         }
                     }
@@ -598,7 +641,11 @@ fun CameraScannerScreen(
                                 .background(dotColor)
                         )
                         Text(
-                            text = uiSnapshot.guidance,
+                            text = if (scanMode == ScanMode.ID_CARD && replacePageId == null) {
+                                if (idCardFrontFile == null) "ID Card (1/2): Point at FRONT side (1s)" else "ID Card (2/2): Flip & point at BACK side (1s)"
+                            } else {
+                                uiSnapshot.guidance
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = Color.White
                         )

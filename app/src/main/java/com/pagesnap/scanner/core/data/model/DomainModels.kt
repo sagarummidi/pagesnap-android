@@ -9,7 +9,8 @@ enum class ReadingDirection {
 
 enum class ScanMode {
     SINGLE_PAGE,
-    DOUBLE_PAGE_BOOK
+    DOUBLE_PAGE_BOOK,
+    ID_CARD
 }
 
 enum class EnhancementProfile {

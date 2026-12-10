@@ -27,6 +27,8 @@ import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.PaperSize
 import com.pagesnap.scanner.core.ocr.DocumentBlockType
 import com.pagesnap.scanner.core.storage.FileSystemPageStorage
+import com.pagesnap.scanner.core.export.WatermarkRenderer
+import com.pagesnap.scanner.core.vision.IdCardComposer
 import com.pagesnap.scanner.core.vision.NormPoint
 import com.pagesnap.scanner.core.vision.PageEdgeRefiner
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
@@ -537,5 +539,109 @@ class EndToEndFeatureAuditTest {
         // Verify clean title extraction for imported PDFs
         assertEquals("Physics_Chapter_3", DocumentImportHelper.cleanTitleFromFileName("Physics_Chapter_3.pdf", "Fallback"))
         assertEquals("Fallback", DocumentImportHelper.cleanTitleFromFileName("   ", "Fallback"))
+    }
+
+    @Test
+    fun targetMaxBytes_binarySearchFitsPdfUnderExactKbLimit() = runTest {
+        val bmp = Bitmap.createBitmap(1400, 1800, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(1400 * 1800)
+        for (y in 0 until 1800) {
+            val row = y * 1400
+            for (x in 0 until 1400) {
+                val pattern = ((x * 5 + y * 11) xor (x * y)) and 0x5F
+                val v = (140 + pattern).coerceAtMost(255)
+                pixels[row + x] = Color.rgb(v, v, (v * 9) / 10)
+            }
+        }
+        bmp.setPixels(pixels, 0, 1400, 0, 0, 1400, 1800)
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 95, baos)
+        bmp.recycle()
+
+        val doc = repo.createDraftDocument("Portal Upload Test")
+        repo.importOriginalPage(doc.id, ByteArrayInputStream(baos.toByteArray()))
+
+        val targetLimit = 100L * 1024L // 100 KB
+        val out = exportManager.exportDocument(
+            doc.id,
+            ExportOptions(
+                format = ExportFormat.PDF_IMAGE,
+                targetMaxBytes = targetLimit
+            )
+        )
+        assertEquals(ExportStatus.VALIDATED, out.record.status)
+        assertTrue(
+            "Expected PDF (${out.byteSize} B) to fit under 100 KB ($targetLimit B)",
+            out.byteSize <= targetLimit
+        )
+    }
+
+    @Test
+    fun idCardComposer_andPrivacyWatermark_workOfflineWithoutAlteringOriginals() = runTest {
+        val frontFile = tempFolder.newFile("id_front.jpg")
+        val backFile = tempFolder.newFile("id_back.jpg")
+        val fBmp = Bitmap.createBitmap(640, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(220, 235, 250)) }
+        val bBmp = Bitmap.createBitmap(640, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(250, 238, 220)) }
+        frontFile.outputStream().use { fBmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        backFile.outputStream().use { bBmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        fBmp.recycle()
+        bBmp.recycle()
+
+        val a4Bytes = IdCardComposer.composeFrontAndBackToA4Jpeg(frontFile, backFile, outWidth = 827, outHeight = 1169)
+        val a4Decoded = BitmapFactory.decodeByteArray(a4Bytes, 0, a4Bytes.size)
+        assertNotNull(a4Decoded)
+        assertEquals(827, a4Decoded.width)
+        assertEquals(1169, a4Decoded.height)
+        a4Decoded.recycle()
+
+        // Import A4 ID page and export with Privacy Watermark
+        val doc = repo.createDraftDocument("Aadhaar ID")
+        val page = repo.importOriginalPage(doc.id, ByteArrayInputStream(a4Bytes))
+        val origBefore = File(page.originalPath).readBytes()
+
+        val wmOut = exportManager.exportDocument(
+            doc.id,
+            ExportOptions(
+                format = ExportFormat.PDF_IMAGE,
+                watermarkText = "FOR KYC ONLY · 10 DEC 2026"
+            )
+        )
+        assertEquals(ExportStatus.VALIDATED, wmOut.record.status)
+        assertArrayEquals(origBefore, File(page.originalPath).readBytes())
+
+        // Verify WatermarkRenderer draws cleanly on a blank white page
+        val plain = Bitmap.createBitmap(400, 500, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val marked = WatermarkRenderer.applyDiagonalWatermark(plain, "FOR KYC ONLY")
+        assertEquals(400, marked.width)
+        assertEquals(500, marked.height)
+        marked.recycle()
+    }
+
+    @Test
+    fun mergeDocuments_combinesPagesInOrderWithoutTouchingOriginals() = runTest {
+        val makeJpg = { tint: Int ->
+            val b = Bitmap.createBitmap(240, 320, Bitmap.Config.ARGB_8888)
+            b.eraseColor(tint)
+            val baos = ByteArrayOutputStream()
+            b.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+            b.recycle()
+            baos.toByteArray()
+        }
+        val d1 = repo.createDraftDocument("Doc A")
+        repo.importOriginalPage(d1.id, ByteArrayInputStream(makeJpg(Color.rgb(240, 240, 240))))
+        repo.importOriginalPage(d1.id, ByteArrayInputStream(makeJpg(Color.rgb(225, 225, 225))))
+
+        val d2 = repo.createDraftDocument("Doc B")
+        repo.importOriginalPage(d2.id, ByteArrayInputStream(makeJpg(Color.rgb(210, 220, 235))))
+
+        val merged = repo.mergeDocuments(listOf(d1.id, d2.id), "Combined Report")
+        val mergedPages = repo.getPages(merged.id)
+        assertEquals("Combined Report", merged.title)
+        assertEquals(3, mergedPages.size)
+        assertEquals(listOf(0, 1, 2), mergedPages.map { it.pageIndex })
+
+        // Originals remain untouched
+        assertEquals(2, repo.getPages(d1.id).size)
+        assertEquals(1, repo.getPages(d2.id).size)
     }
 }

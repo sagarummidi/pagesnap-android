@@ -1,6 +1,9 @@
 package com.pagesnap.scanner.ui.navigation
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -8,12 +11,16 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.pagesnap.scanner.AppContainer
 import com.pagesnap.scanner.core.data.model.ScanMode
+import com.pagesnap.scanner.core.storage.DocumentImportHelper
 import com.pagesnap.scanner.feature.editor.PageEditorScreen
 import com.pagesnap.scanner.feature.export.ExportScreen
 import com.pagesnap.scanner.feature.home.HomeScreen
 import com.pagesnap.scanner.feature.review.ReviewScreen
 import com.pagesnap.scanner.feature.scanner.CameraScannerScreen
 import com.pagesnap.scanner.feature.settings.SettingsScreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object Routes {
     const val HOME = "home"
@@ -32,8 +39,52 @@ object Routes {
 }
 
 @Composable
-fun PageSnapNavHost(container: AppContainer) {
+fun PageSnapNavHost(
+    container: AppContainer,
+    incomingSharedUris: List<Uri> = emptyList(),
+    onConsumeSharedUris: () -> Unit = {}
+) {
     val navController = rememberNavController()
+    val context = LocalContext.current
+
+    // Handle "Share to PageSnap" from WhatsApp, Files, Gallery, or Gmail seamlessly
+    LaunchedEffect(incomingSharedUris) {
+        if (incomingSharedUris.isEmpty()) return@LaunchedEffect
+        val urisToImport = incomingSharedUris.toList()
+        onConsumeSharedUris()
+        var createdDocId: String? = null
+        try {
+            val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+            val firstName = DocumentImportHelper.resolveDisplayName(context, urisToImport.first())
+            val title = DocumentImportHelper.cleanTitleFromFileName(
+                fileName = if (urisToImport.size == 1) firstName else null,
+                fallback = "Shared $stamp"
+            )
+            val doc = container.documentRepository.createDraftDocument(title)
+            createdDocId = doc.id
+            val count = DocumentImportHelper.importUrisIntoDocument(
+                context = context,
+                repository = container.documentRepository,
+                documentId = doc.id,
+                uris = urisToImport
+            )
+            if (count > 0) {
+                navController.navigate(Routes.review(doc.id)) {
+                    popUpTo(Routes.HOME) { inclusive = false }
+                }
+            } else {
+                container.documentRepository.deleteDocument(doc.id)
+            }
+        } catch (_: Exception) {
+            createdDocId?.let { id ->
+                runCatching {
+                    if (container.documentRepository.getPages(id).isEmpty()) {
+                        container.documentRepository.deleteDocument(id)
+                    }
+                }
+            }
+        }
+    }
 
     NavHost(navController = navController, startDestination = Routes.HOME) {
         composable(Routes.HOME) {

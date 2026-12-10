@@ -76,9 +76,10 @@ object PdfExporter {
 
                 val encoded = encodeBoundedJpeg(
                     file = sourceFile,
-                    maxLongSide = options.maxLongSidePx.coerceIn(640, 2400),
-                    quality = options.jpegQuality.coerceIn(35, 96),
-                    extraRotation = if (usingOriginal) page.rotationDegrees else 0
+                    maxLongSide = options.maxLongSidePx.coerceIn(420, 2400),
+                    quality = options.jpegQuality.coerceIn(18, 96),
+                    extraRotation = if (usingOriginal) page.rotationDegrees else 0,
+                    watermarkText = options.watermarkText
                 )
                 val imgW = encoded.width
                 val imgH = encoded.height
@@ -194,7 +195,7 @@ object PdfExporter {
 
     private data class EncodedJpeg(val width: Int, val height: Int, val bytes: ByteArray)
 
-    private fun encodeBoundedJpeg(file: File, maxLongSide: Int, quality: Int, extraRotation: Int): EncodedJpeg {
+    private fun encodeBoundedJpeg(file: File, maxLongSide: Int, quality: Int, extraRotation: Int, watermarkText: String?): EncodedJpeg {
         val raw = ExifBitmapDecoder.decodeUprightBounded(
             file = file,
             maxLongSide = maxLongSide,
@@ -210,12 +211,17 @@ object PdfExporter {
             raw
         }
 
+        val finalBmp = if (!watermarkText.isNullOrBlank()) {
+            WatermarkRenderer.applyDiagonalWatermark(bmp, watermarkText).also { if (it !== bmp) bmp.recycle() }
+        } else {
+            bmp
+        }
         return try {
             val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            EncodedJpeg(bmp.width, bmp.height, baos.toByteArray())
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            EncodedJpeg(finalBmp.width, finalBmp.height, baos.toByteArray())
         } finally {
-            bmp.recycle()
+            finalBmp.recycle()
         }
     }
 

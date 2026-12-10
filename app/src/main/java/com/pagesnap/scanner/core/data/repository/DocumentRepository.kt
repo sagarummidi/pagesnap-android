@@ -49,6 +49,7 @@ interface DocumentRepository {
     suspend fun renameDocument(documentId: String, newTitle: String)
     suspend fun updateDocumentStatus(documentId: String, target: ProcessingStage)
     suspend fun deleteDocument(documentId: String)
+    suspend fun mergeDocuments(documentIds: List<String>, mergedTitle: String): Document
 
     suspend fun importOriginalPage(
         documentId: String,
@@ -180,6 +181,34 @@ class RoomDocumentRepository(
             val current = documentDao.getById(documentId)?.status ?: ProcessingStage.NEW
             val next = ProcessingStageMachine.transition(current, target)
             documentDao.updateStatus(documentId, next, clockMs())
+        }
+
+    override suspend fun mergeDocuments(documentIds: List<String>, mergedTitle: String): Document =
+        withContext(dispatchers.io) {
+            val created = createDraftDocument(mergedTitle)
+            for (srcDocId in documentIds) {
+                val srcPages = getPages(srcDocId)
+                for (pg in srcPages) {
+                    val srcFile = java.io.File(pg.processedPath ?: pg.originalPath)
+                    if (srcFile.exists() && srcFile.length() > 0L) {
+                        java.io.FileInputStream(srcFile).use { fis ->
+                            val imported = importOriginalPage(
+                                documentId = created.id,
+                                inputStream = fis,
+                                isSpread = pg.isSpread,
+                                cornersNormalized = com.pagesnap.scanner.core.vision.PageQuad.fullFrame().serializeNormalized(),
+                                qualityFlags = pg.qualityFlags
+                            )
+                            val synced = imported.copy(
+                                enhancementProfile = pg.enhancementProfile,
+                                processingStatus = ProcessingStage.READY_FOR_REVIEW
+                            )
+                            pageDao.update(synced.toEntity())
+                        }
+                    }
+                }
+            }
+            getDocument(created.id) ?: created
         }
 
     override suspend fun deleteDocument(documentId: String) = withContext(dispatchers.io) {

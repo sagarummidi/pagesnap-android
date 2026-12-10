@@ -1,19 +1,20 @@
 package com.pagesnap.scanner.core.export
 
+import android.graphics.Bitmap
 import com.pagesnap.scanner.core.common.AppError
 import com.pagesnap.scanner.core.common.DispatcherProvider
 import com.pagesnap.scanner.core.common.ErrorCode
-import android.graphics.Bitmap
 import com.pagesnap.scanner.core.common.ExifBitmapDecoder
 import com.pagesnap.scanner.core.common.SafeLogger
-import java.io.ByteArrayOutputStream
-import kotlin.math.max
 import com.pagesnap.scanner.core.data.model.ExportFormat
 import com.pagesnap.scanner.core.data.model.ExportStatus
+import com.pagesnap.scanner.core.data.model.OcrBlock
+import com.pagesnap.scanner.core.data.model.Page
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.storage.PageFileStorage
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -21,6 +22,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.max
 
 class DocumentExportManager(
     private val rootDir: File,
@@ -30,6 +32,22 @@ class DocumentExportManager(
 ) {
     private val exportsDir: File get() = File(rootDir, "exports").apply { mkdirs() }
     private val tempDir: File get() = File(rootDir, "temp").apply { mkdirs() }
+
+    /**
+     * Ordered compression ladder from sharpest to smallest for exact Target-KB binary search.
+     */
+    private val targetCompressionLadder = listOf(
+        1900 to 88,
+        1700 to 80,
+        1500 to 72,
+        1300 to 64,
+        1150 to 54,
+        1000 to 46,
+        880 to 38,
+        740 to 30,
+        600 to 24,
+        480 to 18
+    )
 
     suspend fun exportDocument(
         documentId: String,
@@ -65,60 +83,41 @@ class DocumentExportManager(
 
         try {
             storage.ensureFreeSpace(selectedPages.size * 512L * 1024L)
-            when (options.format) {
-                ExportFormat.PDF_IMAGE -> {
-                    PdfExporter.export(selectedPages, ocrByPage, options, includeSearchableText = false, outputFile = tmpFile)
-                }
-                ExportFormat.PDF_SEARCHABLE -> {
-                    hasSearchableLayer = PdfExporter.export(selectedPages, ocrByPage, options, includeSearchableText = true, outputFile = tmpFile)
-                }
-                ExportFormat.DOCX_ORIGINAL_LAYOUT -> {
-                    DocxExporter.exportOriginalLayout(selectedPages, options, tmpFile)
-                }
-                ExportFormat.TXT -> {
-                    TextExporter.exportPlainText(doc.title, selectedPages, ocrByPage, tmpFile)
-                }
-                ExportFormat.MARKDOWN -> {
-                    TextExporter.exportMarkdown(doc.title, selectedPages, ocrByPage, tmpFile)
-                }
-                ExportFormat.IMAGES_JPG -> {
-                    val maxSide = options.maxLongSidePx.coerceIn(640, 2400)
-                    val quality = options.jpegQuality.coerceIn(35, 96)
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpFile))).use { zip ->
-                        selectedPages.forEachIndexed { idx, pg ->
-                            val usingOrig = pg.processedPath == null
-                            val src = File(pg.processedPath ?: pg.originalPath)
-                            val raw = ExifBitmapDecoder.decodeUprightBounded(
-                                file = src,
-                                maxLongSide = maxSide,
-                                extraRotationDegrees = if (usingOrig) pg.rotationDegrees else 0
-                            )
-                            zip.putNextEntry(ZipEntry("page_${idx + 1}.jpg"))
-                            if (raw != null) {
-                                val longSide = max(raw.width, raw.height)
-                                val bmp = if (longSide > maxSide) {
-                                    val ratio = maxSide.toFloat() / longSide.toFloat()
-                                    Bitmap.createScaledBitmap(
-                                        raw,
-                                        (raw.width * ratio).toInt().coerceAtLeast(1),
-                                        (raw.height * ratio).toInt().coerceAtLeast(1),
-                                        true
-                                    ).also { if (it !== raw) raw.recycle() }
-                                } else raw
-                                try {
-                                    val baos = ByteArrayOutputStream()
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                                    zip.write(baos.toByteArray())
-                                } finally {
-                                    bmp.recycle()
-                                }
-                            } else {
-                                FileInputStream(src).use { it.copyTo(zip) }
-                            }
-                            zip.closeEntry()
-                        }
+
+            val isCompressibleFormat = options.format == ExportFormat.PDF_IMAGE ||
+                options.format == ExportFormat.PDF_SEARCHABLE ||
+                options.format == ExportFormat.DOCX_ORIGINAL_LAYOUT ||
+                options.format == ExportFormat.IMAGES_JPG
+
+            val targetBytes = options.targetMaxBytes?.takeIf { it > 0L }
+
+            if (isCompressibleFormat && targetBytes != null) {
+                // Binary search the compression ladder to find the sharpest output <= targetBytes
+                var lo = 0
+                var hi = targetCompressionLadder.lastIndex
+                var bestIdx = hi
+                while (lo <= hi) {
+                    val mid = (lo + hi) ushr 1
+                    val (maxSide, qual) = targetCompressionLadder[mid]
+                    val candidateOpts = options.copy(maxLongSidePx = maxSide, jpegQuality = qual)
+                    hasSearchableLayer = renderExportToFile(doc.title, selectedPages, ocrByPage, candidateOpts, tmpFile)
+                    if (tmpFile.length() <= targetBytes) {
+                        bestIdx = mid
+                        hi = mid - 1 // Try sharper setting
+                    } else {
+                        lo = mid + 1 // Need stronger compression
                     }
                 }
+                val (bestSide, bestQual) = targetCompressionLadder[bestIdx]
+                hasSearchableLayer = renderExportToFile(
+                    doc.title,
+                    selectedPages,
+                    ocrByPage,
+                    options.copy(maxLongSidePx = bestSide, jpegQuality = bestQual),
+                    tmpFile
+                )
+            } else {
+                hasSearchableLayer = renderExportToFile(doc.title, selectedPages, ocrByPage, options, tmpFile)
             }
 
             // Validate before atomic publish
@@ -167,6 +166,79 @@ class DocumentExportManager(
             }
             SafeLogger.error("DocumentExportManager", "export_failed", ErrorCode.FILE_WRITE_FAILED, e)
             throw e
+        }
+    }
+
+    private fun renderExportToFile(
+        docTitle: String,
+        selectedPages: List<Page>,
+        ocrByPage: Map<String, List<OcrBlock>>,
+        options: ExportOptions,
+        outFile: File
+    ): Boolean {
+        return when (options.format) {
+            ExportFormat.PDF_IMAGE -> {
+                PdfExporter.export(selectedPages, ocrByPage, options, includeSearchableText = false, outputFile = outFile)
+                false
+            }
+            ExportFormat.PDF_SEARCHABLE -> {
+                PdfExporter.export(selectedPages, ocrByPage, options, includeSearchableText = true, outputFile = outFile)
+            }
+            ExportFormat.DOCX_ORIGINAL_LAYOUT -> {
+                DocxExporter.exportOriginalLayout(selectedPages, options, outFile)
+                false
+            }
+            ExportFormat.TXT -> {
+                TextExporter.exportPlainText(docTitle, selectedPages, ocrByPage, outFile)
+                false
+            }
+            ExportFormat.MARKDOWN -> {
+                TextExporter.exportMarkdown(docTitle, selectedPages, ocrByPage, outFile)
+                false
+            }
+            ExportFormat.IMAGES_JPG -> {
+                val maxSide = options.maxLongSidePx.coerceIn(420, 2400)
+                val quality = options.jpegQuality.coerceIn(18, 96)
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zip ->
+                    selectedPages.forEachIndexed { idx, pg ->
+                        val usingOrig = pg.processedPath == null
+                        val src = File(pg.processedPath ?: pg.originalPath)
+                        val raw = ExifBitmapDecoder.decodeUprightBounded(
+                            file = src,
+                            maxLongSide = maxSide,
+                            extraRotationDegrees = if (usingOrig) pg.rotationDegrees else 0
+                        )
+                        zip.putNextEntry(ZipEntry("page_${idx + 1}.jpg"))
+                        if (raw != null) {
+                            val longSide = max(raw.width, raw.height)
+                            val scaled = if (longSide > maxSide) {
+                                val ratio = maxSide.toFloat() / longSide.toFloat()
+                                Bitmap.createScaledBitmap(
+                                    raw,
+                                    (raw.width * ratio).toInt().coerceAtLeast(1),
+                                    (raw.height * ratio).toInt().coerceAtLeast(1),
+                                    true
+                                ).also { if (it !== raw) raw.recycle() }
+                            } else raw
+                            val finalBmp = if (!options.watermarkText.isNullOrBlank()) {
+                                WatermarkRenderer.applyDiagonalWatermark(scaled, options.watermarkText)
+                                    .also { if (it !== scaled) scaled.recycle() }
+                            } else scaled
+                            try {
+                                val baos = ByteArrayOutputStream()
+                                finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                zip.write(baos.toByteArray())
+                            } finally {
+                                finalBmp.recycle()
+                            }
+                        } else {
+                            FileInputStream(src).use { it.copyTo(zip) }
+                        }
+                        zip.closeEntry()
+                    }
+                }
+                false
+            }
         }
     }
 }

@@ -41,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -71,6 +72,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +98,15 @@ fun ExportScreen(
     var selectedPaper by remember { mutableStateOf(PaperSize.A4) }
     var selectedCompression by remember { mutableStateOf(CompressionPreset.BALANCED) }
     var jpegQuality by remember { mutableFloatStateOf(CompressionPreset.BALANCED.jpegQuality.toFloat()) }
+
+    // Optional Exact Target Size (KB) for exam & govt upload portals
+    var selectedTargetKb by remember { mutableStateOf<Int?>(null) }
+
+    // Optional 1-Tap Privacy Watermark (off by default for zero clutter)
+    val todayShort = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date()).uppercase(Locale.getDefault()) }
+    var watermarkEnabled by remember { mutableStateOf(false) }
+    var watermarkText by remember { mutableStateOf("FOR KYC ONLY · $todayShort") }
+
     var showAdvanced by remember { mutableStateOf(false) }
     var pageRangeText by remember { mutableStateOf("") }
     var includePageNumbers by remember { mutableStateOf(false) }
@@ -189,29 +202,99 @@ fun ExportScreen(
                 selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT ||
                 selectedFormat == ExportFormat.IMAGES_JPG
             ) {
+                // Exact Target Size (KB) for exam & govt forms
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Size Compression", style = MaterialTheme.typography.labelLarge)
+                    Text("Fit Under Size Limit (Optional)", style = MaterialTheme.typography.labelLarge)
+                    val targetOptions: List<Pair<Int?, String>> = listOf(
+                        null to "Auto",
+                        100 to "≤ 100 KB",
+                        200 to "≤ 200 KB",
+                        300 to "≤ 300 KB",
+                        500 to "≤ 500 KB",
+                        1024 to "≤ 1 MB"
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(CompressionPreset.entries) { preset ->
+                        items(targetOptions) { (kb, label) ->
                             FilterChip(
-                                selected = selectedCompression == preset,
-                                onClick = {
-                                    selectedCompression = preset
-                                    jpegQuality = preset.jpegQuality.toFloat()
-                                },
-                                label = { Text(preset.label) }
+                                selected = selectedTargetKb == kb,
+                                onClick = { selectedTargetKb = kb },
+                                label = { Text(label) }
                             )
                         }
                     }
-                    Text(
-                        text = "${selectedCompression.description} (max ${selectedCompression.maxLongSidePx} px · ${jpegQuality.roundToInt()}% quality)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    if (selectedTargetKb == null) {
+                        Text("Size Compression", style = MaterialTheme.typography.labelLarge)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(CompressionPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = selectedCompression == preset,
+                                    onClick = {
+                                        selectedCompression = preset
+                                        jpegQuality = preset.jpegQuality.toFloat()
+                                    },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${selectedCompression.description} (max ${selectedCompression.maxLongSidePx} px · ${jpegQuality.roundToInt()}% quality)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = jpegQuality,
+                            onValueChange = { jpegQuality = it },
+                            valueRange = 35f..95f
+                        )
+                    } else {
+                        Text(
+                            text = "Automatically picks the sharpest quality that fits under ${if (selectedTargetKb == 1024) "1 MB" else "$selectedTargetKb KB"}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // 1-Tap Privacy Watermark (off by default for clean UI)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Privacy Watermark", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Stamp purpose & date when sharing IDs or documents",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = watermarkEnabled, onCheckedChange = { watermarkEnabled = it })
+                }
+
+                if (watermarkEnabled) {
+                    val wmPresets = listOf(
+                        "FOR KYC ONLY · $todayShort" to "KYC Only",
+                        "FOR BANK USE ONLY · $todayShort" to "Bank Use",
+                        "SELF ATTESTED · $todayShort" to "Self Attested",
+                        "CONFIDENTIAL · $todayShort" to "Confidential"
                     )
-                    Slider(
-                        value = jpegQuality,
-                        onValueChange = { jpegQuality = it },
-                        valueRange = 35f..95f
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(wmPresets) { (fullText, shortLabel) ->
+                            FilterChip(
+                                selected = watermarkText == fullText,
+                                onClick = { watermarkText = fullText },
+                                label = { Text(shortLabel) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = watermarkText,
+                        onValueChange = { watermarkText = it },
+                        label = { Text("Watermark text") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -270,7 +353,11 @@ fun ExportScreen(
                                 }
                             }
 
-                            exportStatusLabel = "Compressing & Validating..."
+                            exportStatusLabel = if (selectedTargetKb != null) {
+                                "Optimizing to fit under ${if (selectedTargetKb == 1024) "1 MB" else "$selectedTargetKb KB"}..."
+                            } else {
+                                "Compressing & Validating..."
+                            }
                             val outcome = exportManager.exportDocument(
                                 documentId = documentId,
                                 options = ExportOptions(
@@ -279,6 +366,8 @@ fun ExportScreen(
                                     jpegQuality = jpegQuality.roundToInt(),
                                     maxLongSidePx = selectedCompression.maxLongSidePx,
                                     compressionPreset = selectedCompression,
+                                    targetMaxBytes = selectedTargetKb?.let { it.toLong() * 1024L },
+                                    watermarkText = if (watermarkEnabled) watermarkText.trim().takeIf { it.isNotEmpty() } else null,
                                     includePageNumbers = includePageNumbers,
                                     pageRangeText = pageRangeText
                                 )

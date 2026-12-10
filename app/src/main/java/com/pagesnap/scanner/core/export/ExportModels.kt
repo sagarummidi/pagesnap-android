@@ -27,6 +27,8 @@ data class ExportOptions(
     val jpegQuality: Int = 85,
     val maxLongSidePx: Int = 2048,
     val compressionPreset: CompressionPreset = CompressionPreset.BALANCED,
+    val targetMaxBytes: Long? = null, // Optional exact size cap (e.g. 200 * 1024L for 200 KB)
+    val watermarkText: String? = null, // Optional diagonal privacy watermark (e.g. "FOR KYC ONLY")
     val includePageNumbers: Boolean = false,
     val pageRangeText: String = "", // Blank = all pages; supports e.g. "1-3, 5"
     val customFileName: String? = null
