@@ -182,7 +182,8 @@ fun ExportScreen(
                 val formats = listOf(
                     ExportFormat.PDF_SEARCHABLE to "Searchable PDF",
                     ExportFormat.PDF_IMAGE to "Image PDF",
-                    ExportFormat.DOCX_ORIGINAL_LAYOUT to "DOCX",
+                    ExportFormat.DOCX_EDITABLE to "Editable DOCX",
+                    ExportFormat.DOCX_ORIGINAL_LAYOUT to "Layout DOCX",
                     ExportFormat.MARKDOWN to "Markdown",
                     ExportFormat.TXT to "Plain Text",
                     ExportFormat.IMAGES_JPG to "JPG Zip"
@@ -199,7 +200,8 @@ fun ExportScreen(
 
                 if (selectedFormat == ExportFormat.PDF_SEARCHABLE ||
                     selectedFormat == ExportFormat.PDF_IMAGE ||
-                    selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT
+                    selectedFormat == ExportFormat.DOCX_ORIGINAL_LAYOUT ||
+                    selectedFormat == ExportFormat.DOCX_EDITABLE
                 ) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -400,6 +402,7 @@ fun ExportScreen(
                         isExporting = true
                         try {
                             val needsOcr = selectedFormat == ExportFormat.PDF_SEARCHABLE ||
+                                selectedFormat == ExportFormat.DOCX_EDITABLE ||
                                 selectedFormat == ExportFormat.TXT ||
                                 selectedFormat == ExportFormat.MARKDOWN
                             if (needsOcr) {
@@ -472,9 +475,13 @@ fun ExportScreen(
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Text("Export Verified", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
+                        val ocrPct = if (outcome.pageCountIncluded > 0) {
+                            (outcome.ocrCoveredPages * 100) / outcome.pageCountIncluded
+                        } else 0
                         Text(
-                            text = "${outcome.fileName}\n${outcome.pageCountIncluded} page(s) · ${formatBytes(outcome.byteSize)}" +
-                                if (outcome.hasSearchableTextLayer) " · Searchable OCR text layer" else "",
+                            text = "${outcome.fileName}\n" +
+                                "${outcome.pageCountIncluded} page(s) · ${formatBytes(outcome.byteSize)} · OCR coverage: $ocrPct% (${outcome.ocrCoveredPages}/${outcome.pageCountIncluded})" +
+                                if (outcome.hasSearchableTextLayer) "\nSearchable PDF text layer verified" else "",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Row(
@@ -550,7 +557,7 @@ private fun StudioSectionCard(
 
 private fun mimeTypeFor(format: ExportFormat): String = when (format) {
     ExportFormat.PDF_IMAGE, ExportFormat.PDF_SEARCHABLE -> "application/pdf"
-    ExportFormat.DOCX_ORIGINAL_LAYOUT -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ExportFormat.DOCX_ORIGINAL_LAYOUT, ExportFormat.DOCX_EDITABLE -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     ExportFormat.TXT -> "text/plain"
     ExportFormat.MARKDOWN -> "text/markdown"
     ExportFormat.IMAGES_JPG -> "application/zip"

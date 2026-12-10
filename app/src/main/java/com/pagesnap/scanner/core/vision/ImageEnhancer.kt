@@ -20,6 +20,7 @@ object ImageEnhancer {
 
         when (profile) {
             EnhancementProfile.ORIGINAL_COLOR -> applyOriginalColor(pixels)
+            EnhancementProfile.BOOK_CLEAN -> applyBookShadowAndGutterClean(pixels, w, h)
             EnhancementProfile.GRAYSCALE -> applyGrayscale(pixels, w, h)
             EnhancementProfile.BLACK_AND_WHITE -> applyAdaptiveBlackAndWhite(pixels, w, h)
             EnhancementProfile.NOTES -> applyNotesIlluminationFix(pixels, w, h)
@@ -58,6 +59,98 @@ object ImageEnhancer {
             val g = (((c shr 8) and 0xFF) * scaleG).toInt().coerceIn(0, 255)
             val b = ((c and 0xFF) * scaleB).toInt().coerceIn(0, 255)
             pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    /**
+     * Adaptive Book Shadow, Gutter & Uneven Lighting Cleaner + Mild Text Clarity Boost.
+     * Uses O(W*H) per-channel integral-image background estimation to divide out spine/hand shadows
+     * and uneven desk lamps while keeping printed ink dark, crisp, and color-true.
+     */
+    private fun applyBookShadowAndGutterClean(pixels: IntArray, w: Int, h: Int) {
+        val n = w * h
+        val lum = IntArray(n)
+        for (i in 0 until n) {
+            val c = pixels[i]
+            lum[i] = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+        }
+
+        // 2D summed-area table for local illumination envelope
+        val integral = LongArray((w + 1) * (h + 1))
+        val stride = w + 1
+        for (y in 1..h) {
+            var rowSum = 0L
+            val srcRow = (y - 1) * w
+            val dstRow = y * stride
+            val prevRow = (y - 1) * stride
+            for (x in 1..w) {
+                rowSum += lum[srcRow + (x - 1)]
+                integral[dstRow + x] = integral[prevRow + x] + rowSum
+            }
+        }
+
+        // Larger radius flattens broad book-spine & hand shadows without haloing around text
+        val radius = max(20, min(w, h) / 12)
+        val correctedLum = IntArray(n)
+        for (y in 0 until h) {
+            val y1 = max(0, y - radius)
+            val y2 = min(h - 1, y + radius)
+            val r1 = y1 * stride
+            val r2 = (y2 + 1) * stride
+            val row = y * w
+            for (x in 0 until w) {
+                val x1 = max(0, x - radius)
+                val x2 = min(w - 1, x + radius)
+                val count = (x2 - x1 + 1) * (y2 - y1 + 1)
+                val localBg = max(
+                    42f,
+                    (integral[r2 + x2 + 1] - integral[r1 + x2 + 1] - integral[r2 + x1] + integral[r1 + x1]).toFloat() / count
+                )
+                // Lift dark spine/hand shadows cleanly toward crisp white paper (246)
+                val gain = (246f / localBg).coerceIn(0.90f, 2.25f)
+                val c = pixels[row + x]
+                var r = (((c shr 16) and 0xFF) * gain).toInt().coerceIn(0, 255)
+                var g = (((c shr 8) and 0xFF) * gain).toInt().coerceIn(0, 255)
+                var b = ((c and 0xFF) * gain).toInt().coerceIn(0, 255)
+
+                // Soft paper-white snap: cleans residual beige/grey paper grain while preserving ink
+                val newY = (r * 77 + g * 150 + b * 29) shr 8
+                if (newY > 224) {
+                    val t = ((newY - 224) / 31f).coerceIn(0f, 1f) * 0.72f
+                    r = (r + ((255 - r) * t)).toInt().coerceIn(0, 255)
+                    g = (g + ((255 - g) * t)).toInt().coerceIn(0, 255)
+                    b = (b + ((255 - b) * t)).toInt().coerceIn(0, 255)
+                } else if (newY < 135) {
+                    // Gently deepen printed text contrast without crushing diagrams
+                    val darken = 0.88f
+                    r = (r * darken).toInt().coerceIn(0, 255)
+                    g = (g * darken).toInt().coerceIn(0, 255)
+                    b = (b * darken).toInt().coerceIn(0, 255)
+                }
+
+                pixels[row + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                correctedLum[row + x] = (r * 77 + g * 150 + b * 29) shr 8
+            }
+        }
+
+        // Mild 3x3 luminance unsharp mask (0.28) to optimize printed text clarity
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val center = correctedLum[row + x]
+                val blur = (
+                    correctedLum[row - w + x] + correctedLum[row + w + x] +
+                        correctedLum[row + x - 1] + correctedLum[row + x + 1] + (center * 4)
+                    ) shr 3
+                val delta = ((center - blur) * 0.28f).toInt()
+                if (delta != 0) {
+                    val c = pixels[row + x]
+                    val r = (((c shr 16) and 0xFF) + delta).coerceIn(0, 255)
+                    val g = (((c shr 8) and 0xFF) + delta).coerceIn(0, 255)
+                    val b = ((c and 0xFF) + delta).coerceIn(0, 255)
+                    pixels[row + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
         }
     }
 

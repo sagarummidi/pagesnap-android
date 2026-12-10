@@ -3,6 +3,7 @@ package com.pagesnap.scanner.core.export
 import android.graphics.Bitmap
 import com.pagesnap.scanner.core.common.AppError
 import com.pagesnap.scanner.core.common.ExifBitmapDecoder
+import com.pagesnap.scanner.core.data.model.OcrBlock
 import com.pagesnap.scanner.core.data.model.Page
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -15,8 +16,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Generates a standards-compliant Original-Layout OOXML (.docx) file
- * embedding each scanned page image upright and sized to the selected Word page dimensions.
+ * Generates standards-compliant OOXML (.docx) files in two modes:
+ *  1. Original-Layout DOCX — embeds upright scanned page images sized to the Word page.
+ *  2. True Editable DOCX — reconstructs recognized headings, paragraphs, and lists into
+ *     genuinely editable Microsoft Word / Google Docs paragraphs.
  */
 object DocxExporter {
 
@@ -135,6 +138,140 @@ object DocxExporter {
             putTextEntry("word/document.xml", docBody.toString())
             zip.flush()
         }
+    }
+
+    /**
+     * Reconstructs OCR blocks into a true, fully editable Microsoft Word (.docx) document
+     * preserving headings, paragraphs, bullet/numbered lists, and page breaks.
+     */
+    fun exportEditableDocument(
+        docTitle: String,
+        pages: List<Page>,
+        ocrByPage: Map<String, List<OcrBlock>>,
+        options: ExportOptions,
+        outputFile: File
+    ) {
+        if (pages.isEmpty()) {
+            throw AppError.FileWriteFailed("Cannot export Editable DOCX with zero pages.")
+        }
+
+        val pageWTwips = (options.paperSize.widthPt * 20).toInt()
+        val pageHTwips = (options.paperSize.heightPt * 20).toInt()
+        val marginTwips = 1080 // 0.75 in clean editorial margin
+
+        val docBody = StringBuilder()
+        docBody.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        docBody.append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>""")
+
+        // Document title header
+        docBody.append(
+            """<w:p><w:pPr><w:spacing w:after="200"/></w:pPr>""" +
+                """<w:r><w:rPr><w:b/><w:sz w:val="36"/><w:color w:val="0D7A5F"/></w:rPr>""" +
+                """<w:t xml:space="preserve">${escapeXml(docTitle)}</w:t></w:r></w:p>"""
+        )
+
+        pages.forEachIndexed { idx, page ->
+            val blocks = ocrByPage[page.id].orEmpty().sortedBy { it.readingOrder }
+            if (blocks.isEmpty()) {
+                docBody.append(
+                    """<w:p><w:pPr><w:spacing w:after="140"/></w:pPr>""" +
+                        """<w:r><w:rPr><w:i/><w:color w:val="64748B"/><w:sz w:val="20"/></w:rPr>""" +
+                        """<w:t xml:space="preserve">[Page ${idx + 1}: No recognized text — run OCR or use Layout DOCX for image-only pages]</w:t></w:r></w:p>"""
+                )
+            } else {
+                for (block in blocks) {
+                    val cleaned = block.text.trim()
+                    if (cleaned.isEmpty()) continue
+                    when (block.blockType) {
+                        "HEADING" -> {
+                            docBody.append(
+                                """<w:p><w:pPr><w:keepNext/><w:spacing w:before="220" w:after="100"/></w:pPr>""" +
+                                    """<w:r><w:rPr><w:b/><w:sz w:val="28"/><w:color w:val="0F172A"/></w:rPr>""" +
+                                    """<w:t xml:space="preserve">${escapeXml(cleaned.replace("\n", " "))}</w:t></w:r></w:p>"""
+                            )
+                        }
+                        "LIST_ITEM" -> {
+                            for (line in cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
+                                docBody.append(
+                                    """<w:p><w:pPr><w:ind w:left="420" w:hanging="180"/><w:spacing w:after="80"/></w:pPr>""" +
+                                        """<w:r><w:rPr><w:sz w:val="22"/></w:rPr>""" +
+                                        """<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r></w:p>"""
+                                )
+                            }
+                        }
+                        else -> {
+                            // Join wrapped OCR lines cleanly into a flowing editable paragraph
+                            val mergedParagraph = cleaned.lines()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" ")
+                            docBody.append(
+                                """<w:p><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr>""" +
+                                    """<w:r><w:rPr><w:sz w:val="22"/><w:color w:val="1E293B"/></w:rPr>""" +
+                                    """<w:t xml:space="preserve">${escapeXml(mergedParagraph)}</w:t></w:r></w:p>"""
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (idx < pages.lastIndex) {
+                docBody.append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
+            }
+        }
+
+        docBody.append(
+            """<w:sectPr><w:pgSz w:w="$pageWTwips" w:h="$pageHTwips"/>""" +
+                """<w:pgMar w:top="$marginTwips" w:right="$marginTwips" w:bottom="$marginTwips" w:left="$marginTwips"/>""" +
+                """</w:sectPr></w:body></w:document>"""
+        )
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(outputFile), 32 * 1024)).use { zip ->
+            fun putTextEntry(path: String, content: String) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(content.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+            }
+
+            putTextEntry(
+                "[Content_Types].xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                    """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""" +
+                    """<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""" +
+                    """<Default Extension="xml" ContentType="application/xml"/>""" +
+                    """<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""" +
+                    """</Types>"""
+            )
+            putTextEntry(
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                    """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""" +
+                    """<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>""" +
+                    """</Relationships>"""
+            )
+            putTextEntry(
+                "word/_rels/document.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+                    """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"""
+            )
+            putTextEntry("word/document.xml", docBody.toString())
+            zip.flush()
+        }
+    }
+
+    private fun escapeXml(input: String): String {
+        val sb = StringBuilder(input.length + 16)
+        for (ch in input) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&apos;")
+                else -> if (ch.code >= 0x20 || ch == '\t' || ch == '\n') sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private fun decodeAndCompressJpeg(

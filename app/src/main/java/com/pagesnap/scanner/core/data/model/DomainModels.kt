@@ -15,6 +15,7 @@ enum class ScanMode {
 
 enum class EnhancementProfile {
     ORIGINAL_COLOR,
+    BOOK_CLEAN,
     GRAYSCALE,
     BLACK_AND_WHITE,
     NOTES
@@ -33,6 +34,7 @@ enum class ExportFormat {
     PDF_IMAGE,
     PDF_SEARCHABLE,
     DOCX_ORIGINAL_LAYOUT,
+    DOCX_EDITABLE,
     TXT,
     MARKDOWN,
     IMAGES_JPG

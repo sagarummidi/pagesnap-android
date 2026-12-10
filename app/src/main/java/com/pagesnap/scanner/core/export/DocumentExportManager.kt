@@ -64,7 +64,7 @@ class DocumentExportManager(
 
         val ext = when (options.format) {
             ExportFormat.PDF_IMAGE, ExportFormat.PDF_SEARCHABLE -> "pdf"
-            ExportFormat.DOCX_ORIGINAL_LAYOUT -> "docx"
+            ExportFormat.DOCX_ORIGINAL_LAYOUT, ExportFormat.DOCX_EDITABLE -> "docx"
             ExportFormat.TXT -> "txt"
             ExportFormat.MARKDOWN -> "md"
             ExportFormat.IMAGES_JPG -> "zip"
@@ -79,6 +79,7 @@ class DocumentExportManager(
         val tmpFile = File(tempDir, "exp_${System.nanoTime()}.$ext.tmp")
 
         val ocrByPage = repository.getOcrBlocksForDocument(documentId).groupBy { it.pageId }
+        val ocrCoveredPages = selectedPages.count { !ocrByPage[it.id].isNullOrEmpty() }
         var hasSearchableLayer = false
 
         try {
@@ -92,7 +93,6 @@ class DocumentExportManager(
             val targetBytes = options.targetMaxBytes?.takeIf { it > 0L }
 
             if (isCompressibleFormat && targetBytes != null) {
-                // Binary search the compression ladder to find the sharpest output <= targetBytes
                 var lo = 0
                 var hi = targetCompressionLadder.lastIndex
                 var bestIdx = hi
@@ -103,9 +103,9 @@ class DocumentExportManager(
                     hasSearchableLayer = renderExportToFile(doc.title, selectedPages, ocrByPage, candidateOpts, tmpFile)
                     if (tmpFile.length() <= targetBytes) {
                         bestIdx = mid
-                        hi = mid - 1 // Try sharper setting
+                        hi = mid - 1
                     } else {
-                        lo = mid + 1 // Need stronger compression
+                        lo = mid + 1
                     }
                 }
                 val (bestSide, bestQual) = targetCompressionLadder[bestIdx]
@@ -120,7 +120,6 @@ class DocumentExportManager(
                 hasSearchableLayer = renderExportToFile(doc.title, selectedPages, ocrByPage, options, tmpFile)
             }
 
-            // Validate before atomic publish
             ExportValidator.validate(
                 file = tmpFile,
                 format = options.format,
@@ -150,7 +149,8 @@ class DocumentExportManager(
                 fileName = finalName,
                 byteSize = finalFile.length(),
                 pageCountIncluded = selectedPages.size,
-                hasSearchableTextLayer = hasSearchableLayer
+                hasSearchableTextLayer = hasSearchableLayer,
+                ocrCoveredPages = ocrCoveredPages
             )
         } catch (e: Exception) {
             tmpFile.delete()
@@ -186,6 +186,10 @@ class DocumentExportManager(
             }
             ExportFormat.DOCX_ORIGINAL_LAYOUT -> {
                 DocxExporter.exportOriginalLayout(selectedPages, options, outFile)
+                false
+            }
+            ExportFormat.DOCX_EDITABLE -> {
+                DocxExporter.exportEditableDocument(docTitle, selectedPages, ocrByPage, options, outFile)
                 false
             }
             ExportFormat.TXT -> {

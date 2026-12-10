@@ -28,7 +28,8 @@ object ExportValidator {
                 expectedPageCount = expectedPageCount,
                 expectSearchableTextLayer = expectSearchableTextLayer
             )
-            ExportFormat.DOCX_ORIGINAL_LAYOUT -> validateDocx(file, expectedPageCount)
+            ExportFormat.DOCX_ORIGINAL_LAYOUT -> validateDocx(file, expectedPageCount, requireImages = true)
+            ExportFormat.DOCX_EDITABLE -> validateDocx(file, expectedPageCount, requireImages = false)
             ExportFormat.TXT, ExportFormat.MARKDOWN -> {
                 val text = file.readText(StandardCharsets.UTF_8)
                 if (text.isBlank()) throw AppError.FileWriteFailed("Text export was blank.")
@@ -60,7 +61,7 @@ object ExportValidator {
         }
     }
 
-    private fun validateDocx(file: File, expectedPageCount: Int) {
+    private fun validateDocx(file: File, expectedPageCount: Int, requireImages: Boolean) {
         ZipFile(file).use { zip ->
             val required = listOf(
                 "[Content_Types].xml",
@@ -75,11 +76,19 @@ object ExportValidator {
                     throw AppError.FileWriteFailed("DOCX validation failed: empty $entryName")
                 }
             }
-            for (p in 1..expectedPageCount) {
-                val imgEntry = zip.getEntry("word/media/page_$p.jpg")
-                    ?: throw AppError.FileWriteFailed("DOCX validation failed: missing page_$p.jpg")
-                if (imgEntry.size == 0L) {
-                    throw AppError.FileWriteFailed("DOCX validation failed: empty page_$p.jpg")
+            if (requireImages) {
+                for (p in 1..expectedPageCount) {
+                    val imgEntry = zip.getEntry("word/media/page_$p.jpg")
+                        ?: throw AppError.FileWriteFailed("DOCX validation failed: missing page_$p.jpg")
+                    if (imgEntry.size == 0L) {
+                        throw AppError.FileWriteFailed("DOCX validation failed: empty page_$p.jpg")
+                    }
+                }
+            } else {
+                val docEntry = zip.getEntry("word/document.xml")!!
+                val xml = zip.getInputStream(docEntry).bufferedReader(StandardCharsets.UTF_8).readText()
+                if (!xml.contains("<w:t")) {
+                    throw AppError.FileWriteFailed("Editable DOCX validation failed: missing text runs.")
                 }
             }
         }

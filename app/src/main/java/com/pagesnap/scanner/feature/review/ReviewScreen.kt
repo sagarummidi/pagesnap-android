@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -35,7 +37,9 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
@@ -92,7 +96,10 @@ import com.pagesnap.scanner.core.export.DocumentExportManager
 import com.pagesnap.scanner.core.export.ExportOptions
 import com.pagesnap.scanner.core.export.PaperSize
 import com.pagesnap.scanner.core.ocr.OcrPipeline
+import com.pagesnap.scanner.core.storage.BookMetadataStore
 import com.pagesnap.scanner.core.storage.DocumentImportHelper
+import com.pagesnap.scanner.core.vision.BookIntegrityAnalyzer
+import com.pagesnap.scanner.core.vision.BookIntegrityReport
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,6 +133,7 @@ fun ReviewScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
     var pendingDeletePage by remember { mutableStateOf<Page?>(null) }
+    var integrityReport by remember { mutableStateOf<BookIntegrityReport?>(null) }
 
     LaunchedEffect(documentId, pages.size) {
         val hasPending = pages.any { it.processingStatus == ProcessingStage.CAPTURED }
@@ -196,6 +204,18 @@ fun ReviewScreen(
                     }
                 },
                 actions = {
+                    // 1-Tap Book Integrity, Missing Pages, Duplicates & Chapters Check
+                    IconButton(
+                        enabled = pages.isNotEmpty() && !busy,
+                        onClick = {
+                            scope.launch {
+                                val ocrByPage = repository.getOcrBlocksForDocument(documentId).groupBy { it.pageId }
+                                integrityReport = BookIntegrityAnalyzer.analyze(pages, ocrByPage)
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.FactCheck, contentDescription = "Book check and chapters")
+                    }
                     // 1-Tap Quick Share PDF right from the Review screen
                     IconButton(
                         enabled = pages.isNotEmpty() && !busy,
@@ -381,8 +401,12 @@ fun ReviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+                        val pageBookmarked = remember(page.id, pages.size) {
+                            BookMetadataStore.isBookmarked(context, page.id)
+                        }
                         PageThumbnailCard(
                             page = page,
+                            isBookmarked = pageBookmarked,
                             canMoveLeft = idx > 0,
                             canMoveRight = idx < pages.lastIndex,
                             dispatchers = dispatchers,
@@ -431,6 +455,127 @@ fun ReviewScreen(
         )
     }
 
+    integrityReport?.let { report ->
+        val bookmarkedPages = pages.filter { BookMetadataStore.isBookmarked(context, it.id) }
+        AlertDialog(
+            onDismissRequest = { integrityReport = null },
+            title = {
+                Text("Book Check · ${report.qualityScore}/100", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${report.totalPages} page(s) · OCR on ${report.ocrCoveredPages}/${report.totalPages} page(s)" +
+                            if (report.detectedPrintedNumbers.isNotEmpty()) " · ${report.detectedPrintedNumbers.size} printed page #s read" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (report.issues.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "All pages look clean — no missing gaps, duplicates, or quality issues found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        Text("Attention Needed (${report.issues.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        for (issue in report.issues) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        integrityReport = null
+                                        onOpenPageEditor(issue.targetPageId)
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(issue.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text(issue.detail, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
+                    if (bookmarkedPages.isNotEmpty()) {
+                        Text("Bookmarks (${bookmarkedPages.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        for (bm in bookmarkedPages) {
+                            val note = BookMetadataStore.getNote(context, bm.id)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        integrityReport = null
+                                        onOpenPageEditor(bm.id)
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Text("Page ${bm.pageIndex + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    if (note.isNotBlank()) {
+                                        Text(note, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (report.chapters.isNotEmpty()) {
+                        Text("Detected Chapters (${report.chapters.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        for (ch in report.chapters) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        integrityReport = null
+                                        onOpenPageEditor(ch.pageId)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        ch.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("P${ch.pageIndex + 1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { integrityReport = null }) { Text("Close") }
+            }
+        )
+    }
+
     pendingDeletePage?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeletePage = null },
@@ -455,6 +600,7 @@ fun ReviewScreen(
 @Composable
 private fun PageThumbnailCard(
     page: Page,
+    isBookmarked: Boolean,
     canMoveLeft: Boolean,
     canMoveRight: Boolean,
     dispatchers: DispatcherProvider,
@@ -544,6 +690,24 @@ private fun PageThumbnailCard(
                     )
                 }
 
+                if (isBookmarked) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = if (page.qualityFlags.isNotEmpty()) 36.dp else 8.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bookmark,
+                            contentDescription = "Bookmarked",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
                 if (page.qualityFlags.isNotEmpty()) {
                     Box(
                         modifier = Modifier

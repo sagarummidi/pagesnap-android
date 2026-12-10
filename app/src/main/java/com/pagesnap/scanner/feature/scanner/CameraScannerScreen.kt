@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -141,6 +143,7 @@ fun CameraScannerScreen(
     val pages by repository.observePages(documentId).collectAsState(initial = emptyList())
     var scanMode by remember { mutableStateOf(initialMode) }
     var autoCapture by remember { mutableStateOf(true) }
+    var isSessionPaused by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
@@ -205,8 +208,8 @@ fun CameraScannerScreen(
     }
 
     val controller = remember { CaptureController(CaptureConfig(autoCaptureEnabled = true)) }
-    LaunchedEffect(autoCapture) {
-        controller.updateConfig(CaptureConfig(autoCaptureEnabled = autoCapture))
+    LaunchedEffect(autoCapture, isSessionPaused) {
+        controller.updateConfig(CaptureConfig(autoCaptureEnabled = autoCapture && !isSessionPaused))
     }
 
     var uiSnapshot by remember {
@@ -719,10 +722,12 @@ fun CameraScannerScreen(
                                 .background(dotColor)
                         )
                         Text(
-                            text = if (scanMode == ScanMode.ID_CARD && replacePageId == null) {
-                                if (idCardFrontFile == null) "ID Card (1/2): Point at FRONT side (1s)" else "ID Card (2/2): Flip & point at BACK side (1s)"
-                            } else {
-                                uiSnapshot.guidance
+                            text = when {
+                                isSessionPaused -> "Paused — tap Resume when ready"
+                                scanMode == ScanMode.ID_CARD && replacePageId == null -> {
+                                    if (idCardFrontFile == null) "ID Card (1/2): Point at FRONT side (1s)" else "ID Card (2/2): Flip & point at BACK side (1s)"
+                                }
+                                else -> uiSnapshot.guidance
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = Color.White
@@ -746,28 +751,53 @@ fun CameraScannerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Auto/Manual Toggle
-                    Surface(
-                        color = if (autoCapture) Color(0xFF10B981).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.clickable { autoCapture = !autoCapture }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    // Auto/Manual + Pause/Resume Pill Controls
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = if (autoCapture && !isSessionPaused) Color(0xFF10B981).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.clickable {
+                                isSessionPaused = false
+                                autoCapture = !autoCapture
+                            }
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (autoCapture) Color(0xFF34D399) else Color.LightGray,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (autoCapture) "Auto" else "Manual",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (autoCapture && !isSessionPaused) Color(0xFF34D399) else Color.LightGray,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (autoCapture) "Auto" else "Manual",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        if (autoCapture && replacePageId == null) {
+                            Surface(
+                                color = if (isSessionPaused) Color(0xFFF59E0B).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.12f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { isSessionPaused = !isSessionPaused }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isSessionPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = if (isSessionPaused) "Resume auto-capture" else "Pause auto-capture",
+                                        tint = if (isSessionPaused) Color(0xFFFBBF24) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 

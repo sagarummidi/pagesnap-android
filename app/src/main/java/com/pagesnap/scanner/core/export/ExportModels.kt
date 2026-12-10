@@ -39,7 +39,8 @@ data class ExportOutcome(
     val fileName: String,
     val byteSize: Long,
     val pageCountIncluded: Int,
-    val hasSearchableTextLayer: Boolean
+    val hasSearchableTextLayer: Boolean,
+    val ocrCoveredPages: Int = 0
 )
 
 object PageRangeParser {

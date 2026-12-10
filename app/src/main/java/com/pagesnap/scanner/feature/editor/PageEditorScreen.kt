@@ -31,6 +31,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -52,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -105,6 +109,7 @@ import com.pagesnap.scanner.core.data.model.ScanMode
 import com.pagesnap.scanner.core.data.repository.DocumentRepository
 import com.pagesnap.scanner.core.ocr.BlockStructureClassifier
 import com.pagesnap.scanner.core.ocr.OcrPipeline
+import com.pagesnap.scanner.core.storage.BookMetadataStore
 import com.pagesnap.scanner.core.vision.NormPoint
 import com.pagesnap.scanner.core.vision.PageProcessingPipeline
 import com.pagesnap.scanner.core.vision.PageQuad
@@ -162,6 +167,10 @@ fun PageEditorScreen(
     // Dialog states
     var pendingProfileForDialog by remember { mutableStateOf<EnhancementProfile?>(null) }
     var showReplaceDialog by remember { mutableStateOf(false) }
+    var isBookmarked by remember(activePageId) { mutableStateOf(BookMetadataStore.isBookmarked(context, activePageId)) }
+    var pageNoteText by remember(activePageId) { mutableStateOf(BookMetadataStore.getNote(context, activePageId)) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf("") }
 
     var zoomScale by remember(activePageId) { mutableFloatStateOf(1f) }
     var panOffset by remember(activePageId) { mutableStateOf(Offset.Zero) }
@@ -328,6 +337,33 @@ fun PageEditorScreen(
         )
     }
 
+    if (showNoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text("Note for Page ${(page?.pageIndex ?: 0) + 1}") },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    label = { Text("Add a study note, reminder, or reference") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    BookMetadataStore.setNote(context, activePageId, noteDraft)
+                    pageNoteText = noteDraft.trim()
+                    showNoteDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     // Dialog: Retake with Camera or Replace from Gallery (in the exact same position)
     if (showReplaceDialog && page != null) {
         val cur = page!!
@@ -388,6 +424,30 @@ fun PageEditorScreen(
                 },
                 actions = {
                     if (activeTab == 0 && !isCropping) {
+                        IconButton(onClick = {
+                            val next = !isBookmarked
+                            isBookmarked = next
+                            BookMetadataStore.setBookmarked(context, activePageId, next)
+                            scope.launch {
+                                snackbarHost.showSnackbar(if (next) "Page bookmarked." else "Bookmark removed.")
+                            }
+                        }) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = "Toggle bookmark",
+                                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(onClick = {
+                            noteDraft = pageNoteText
+                            showNoteDialog = true
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.EditNote,
+                                contentDescription = "Page note",
+                                tint = if (pageNoteText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         IconButton(onClick = {
                             if (!isBusy) showReplaceDialog = true
                         }) {
@@ -1172,6 +1232,7 @@ private fun computeFitRect(viewW: Float, viewH: Float, imgW: Int, imgH: Int): Fi
 
 private fun profileLabel(profile: EnhancementProfile): String = when (profile) {
     EnhancementProfile.ORIGINAL_COLOR -> "Original Color"
+    EnhancementProfile.BOOK_CLEAN -> "Book Clean"
     EnhancementProfile.GRAYSCALE -> "Grayscale"
     EnhancementProfile.BLACK_AND_WHITE -> "Black & White"
     EnhancementProfile.NOTES -> "Notes"
